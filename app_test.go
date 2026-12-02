@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,10 @@ import (
 	"time"
 
 	"edu.shishuo.tech/video-tools/internal/encode"
+	"edu.shishuo.tech/video-tools/internal/ffbin"
 	"edu.shishuo.tech/video-tools/internal/probe"
 	"edu.shishuo.tech/video-tools/internal/runner"
+	"edu.shishuo.tech/video-tools/internal/validate"
 )
 
 func TestStartupResolvesEnv(t *testing.T) {
@@ -97,6 +100,17 @@ func TestUpdateConfigDefaults(t *testing.T) {
 	cfg = (&App{}).updateConfig()
 	if cfg.Source != "manifest" || cfg.GitHubRepo != "env/repo" {
 		t.Fatalf("env should override baked defaults: %+v", cfg)
+	}
+}
+
+func TestAppTitleConfig(t *testing.T) {
+	t.Setenv("VIDEO_TOOLS_APP_TITLE", "")
+	if got := appTitle(); got != defaultAppTitle {
+		t.Errorf("default title = %q, want %q", got, defaultAppTitle)
+	}
+	t.Setenv("VIDEO_TOOLS_APP_TITLE", "  自定义标题  ")
+	if got := appTitle(); got != "自定义标题" {
+		t.Errorf("custom title = %q", got)
 	}
 }
 
@@ -190,5 +204,76 @@ func TestClipProducesLongEnoughOutput(t *testing.T) {
 			t.Fatal("clip timed out")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestAddPathsExpandsFolder(t *testing.T) {
+	a := NewApp()
+	a.runner = runner.New(ffbin.Binaries{}, nil)
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(dir, "a.mov"),
+		filepath.Join(sub, "b.mp4"),
+		filepath.Join(dir, "note.txt"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := a.AddPaths([]string{dir, filepath.Join(dir, "a.mov")})
+	if err != nil {
+		t.Fatalf("add paths: %v", err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("jobs = %d, want 2", len(jobs))
+	}
+}
+
+func TestValidateAlwaysRunsSpec(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "short.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-t", "10",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	res, err := a.Validate([]string{src})
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if len(res) != 1 || res[0].Report == nil {
+		t.Fatalf("unexpected validate result: %+v", res)
+	}
+	ids := map[string]validate.Result{}
+	for _, r := range res[0].Report.Results {
+		ids[r.RuleID] = r
+	}
+	for _, id := range []string{"spec_duration", "spec_resolution", "spec_bitrate", "spec_fps"} {
+		if _, ok := ids[id]; !ok {
+			t.Errorf("missing %s", id)
+		}
+	}
+	if d := ids["spec_duration"]; d.Status != validate.StatusFail {
+		t.Errorf("10s sample should fail duration, got %s", d.Status)
 	}
 }

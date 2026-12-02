@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import * as api from '../wailsjs/go/main/App.js'
-  import { EventsOn } from '../wailsjs/runtime/runtime.js'
+  import { EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime.js'
 
   let env = $state<any>({ ok: false })
   let rules = $state<any>({ available: false })
@@ -63,11 +63,13 @@
       .GetAppVersion()
       .then((v: string) => (appVersion = v))
       .catch(() => {})
+    OnFileDrop((_x: number, _y: number, paths: string[]) => dropFiles(paths), false)
     return () => {
       off1()
       off2()
       off3()
       off4()
+      OnFileDropOff()
     }
   })
 
@@ -84,6 +86,7 @@
   async function loadEnv() {
     try {
       env = await api.GetEnv()
+      if (env?.title) document.title = env.title
     } catch (e) {
       notify('环境检查失败: ' + errText(e))
     }
@@ -134,6 +137,28 @@
       }
     } catch (e) {
       notify('添加失败: ' + errText(e))
+    }
+  }
+
+  async function dropFiles(paths: string[]) {
+    if (!paths?.length) return
+    try {
+      const added = await api.AddPaths(paths)
+      await loadJobs()
+      notify(added?.length ? `已添加 ${added.length} 个视频` : '未发现可添加的视频文件')
+    } catch (e) {
+      notify('拖拽添加失败: ' + errText(e))
+    }
+  }
+
+  async function copyKeyframes() {
+    const kfs = selFrames?.keyframes
+    if (!kfs?.length) return
+    try {
+      await navigator.clipboard.writeText(kfs.join(', '))
+      notify(`已复制 ${kfs.length} 个关键帧时间点`)
+    } catch {
+      notify('复制失败：剪贴板不可用')
     }
   }
 
@@ -410,7 +435,7 @@
     <div class="brand">
       <span class="logo">▶</span>
       <div>
-        <h1>视频转码校验工具</h1>
+        <h1>{env.title || '师说转码校验工具'}</h1>
         <p class="sub">师说附属 · H.264 单音轨转码 / 检测帧 / 联网校验</p>
       </div>
     </div>
@@ -422,8 +447,8 @@
       {:else}
         <span class="pill bad">ffmpeg 未就绪</span>
       {/if}
-      <span class="pill" class:ok={rules.available} class:bad={!rules.available}>
-        规则 {rules.available ? `v${rules.version}(${rules.source})` : '不可用'}
+      <span class="pill" class:ok={rules.available}>
+        规则 {rules.available ? `v${rules.version}(${rules.source})` : '本地规格校验'}
       </span>
       {#if !rules.available}
         <button class="link" onclick={loadMock}>载入示例规则</button>
@@ -466,6 +491,7 @@
       {#if jobs.length > 0}
         <span class="summary">共 {jobs.length} · 完成 {doneCount} · 失败 {failCount}</span>
       {/if}
+      <span class="summary drop-hint">可拖拽视频或文件夹到窗口</span>
     </div>
     <div class="right">
       <button class="btn" onclick={cancelAll} disabled={!busy}>取消全部</button>
@@ -476,7 +502,7 @@
   <main>
     <section class="queue">
       {#if jobs.length === 0}
-        <div class="empty">添加视频后，可分别「检测帧 / 校验 / 剪辑 / 转码」；彼此独立，离线也能转码。</div>
+        <div class="empty">添加或拖拽视频/文件夹后，可分别「检测帧 / 校验 / 剪辑 / 转码」；彼此独立，离线也能转码与规格校验。</div>
       {:else}
         <div class="table-head">
           <span class="c-name">文件</span>
@@ -601,10 +627,27 @@
             <h3>帧检测</h3>
             {#if selFrames}
               <div class="kv">
-                <span>帧数</span><b>{selFrames.nbFrames}{selFrames.estimated ? ' (估算)' : ''}</b>
-                <span>帧率</span><b>{selFrames.fps?.toFixed(2)} fps{selFrames.isVfr ? ' · VFR' : ' · CFR'}</b>
-                <span>关键帧</span><b>{selFrames.keyframeCount} 个{#if selFrames.keyframes?.length} · 首帧 @{selFrames.keyframes[0]}s{/if}</b>
+                <span>时长</span><b>{fmtDuration(selFrames.duration || selected.info?.duration || 0)}</b>
+                <span>帧数</span><b>{selFrames.nbFrames}{selFrames.estimated ? '（估算）' : ''}</b>
+                <span>名义帧率</span><b>{selFrames.rFrameRate || '—'} · 平均 {selFrames.avgFrameRate || '—'}</b>
+                <span>计算帧率</span><b>{selFrames.computedFps ? selFrames.computedFps.toFixed(2) + ' fps' : '—'}</b>
+                <span>帧率类型</span><b>{selFrames.isVfr ? '可变帧率（VFR）' : '恒定帧率（CFR）'}</b>
+                <span>关键帧</span><b>{selFrames.keyframeCount} 个{#if selFrames.avgKeyframeInterval} · 平均间隔 {selFrames.avgKeyframeInterval.toFixed(2)}s · 最大 {selFrames.maxKeyframeInterval.toFixed(2)}s{/if}</b>
               </div>
+              {#if selFrames.keyframes?.length}
+                <div class="kf-head">
+                  <span class="dim">关键帧时间点（秒）</span>
+                  <button class="mini" onclick={copyKeyframes}>复制全部</button>
+                </div>
+                <div class="kf-list">
+                  {#each selFrames.keyframes.slice(0, 200) as t}
+                    <span class="kf">{t.toFixed(2)}s</span>
+                  {/each}
+                  {#if selFrames.keyframes.length > 200}
+                    <span class="kf dim">… 共 {selFrames.keyframes.length} 个</span>
+                  {/if}
+                </div>
+              {/if}
             {:else}
               <p class="dim">点行内「检测帧」获取。</p>
             {/if}
@@ -616,8 +659,9 @@
               <p class="bad-text">{selReport.error}</p>
             {:else if selReport}
               <div class="verdict" class:pass={selReport.passed} class:fail={!selReport.passed}>
-                {selReport.passed ? '通过' : '未通过'} · 错误 {selReport.errorCount} · 警告 {selReport.warnCount} · 规则 v{selReport.version}
+                {selReport.passed ? '通过' : '未通过'} · 错误 {selReport.errorCount} · 警告 {selReport.warnCount} · {selReport.version ? `规则 v${selReport.version}` : '本地规格校验'}
               </div>
+              {#if selReport.note}<p class="hint">{selReport.note}</p>{/if}
               <ul class="rules">
                 {#each selReport.results ?? [] as r}
                   <li>
@@ -807,6 +851,9 @@
     color: var(--text-dim);
     font-size: 12px;
     margin-left: 6px;
+  }
+  .drop-hint {
+    margin-left: auto;
   }
 
   .btn {
@@ -1026,7 +1073,7 @@
     padding: 30px;
   }
   .modal {
-    width: min(760px, 100%);
+    width: min(920px, 100%);
     max-height: 86vh;
     display: flex;
     flex-direction: column;
@@ -1067,6 +1114,33 @@
     grid-template-columns: 64px 1fr;
     gap: 6px 12px;
     font-size: 13px;
+  }
+  .kf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 12px 0 6px;
+    font-size: 12px;
+  }
+  .kf-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 132px;
+    overflow: auto;
+    padding: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .kf {
+    padding: 1px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text-dim);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
   }
   .kv span {
     color: var(--text-dim);

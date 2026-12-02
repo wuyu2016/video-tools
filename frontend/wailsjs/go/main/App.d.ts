@@ -9,6 +9,8 @@ import {probe} from '../models';
 
 export function AddFiles(arg1:Array<string>):Promise<Array<runner.Job>>;
 
+export function AddPaths(arg1:Array<string>):Promise<Array<runner.Job>>;
+
 export function ApplyUpdate(arg1:boolean):Promise<void>;
 
 export function CancelAll():Promise<void>;

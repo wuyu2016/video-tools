@@ -31,11 +31,27 @@ type Result struct {
 type Report struct {
 	Path       string    `json:"path"`
 	Version    int       `json:"version"`
+	Note       string    `json:"note,omitempty"`
 	Passed     bool      `json:"passed"`
 	ErrorCount int       `json:"errorCount"`
 	WarnCount  int       `json:"warnCount"`
 	Results    []Result  `json:"results"`
 	FetchedAt  time.Time `json:"fetchedAt"`
+}
+
+// NewReport assembles a report from pre-built results and recomputes counts.
+func NewReport(path string, version int, fetchedAt time.Time, results []Result) *Report {
+	rep := &Report{Path: path, Version: version, FetchedAt: fetchedAt, Results: results}
+	for _, r := range results {
+		switch r.Status {
+		case StatusFail:
+			rep.ErrorCount++
+		case StatusWarn:
+			rep.WarnCount++
+		}
+	}
+	rep.Passed = rep.ErrorCount == 0
+	return rep
 }
 
 // Evaluate checks a probed file against the ruleset. fr may be nil.

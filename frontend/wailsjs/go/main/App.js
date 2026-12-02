@@ -6,6 +6,10 @@ export function AddFiles(arg1) {
   return window['go']['main']['App']['AddFiles'](arg1);
 }
 
+export function AddPaths(arg1) {
+  return window['go']['main']['App']['AddPaths'](arg1);
+}
+
 export function ApplyUpdate(arg1) {
   return window['go']['main']['App']['ApplyUpdate'](arg1);
 }

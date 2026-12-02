@@ -15,11 +15,11 @@ main.go                 Wails 入口(窗口参数、绑定 App)
 app.go                  绑定层:环境、选文件、任务、probe、检测帧、校验、更新、配置持久化
 internal/ffbin          解析 ffmpeg/ffprobe(env → embedff → 旁置 → 常见目录 → PATH),内嵌解压
 internal/probe          ffprobe JSON 解析;选轨策略 SelectBestAudio;类型 MediaInfo/VideoStream/AudioStream
-internal/framedetect    帧数/fps/VFR/关键帧
+internal/framedetect    帧数/计算帧率/VFR/关键帧时间线与间隔
 internal/encode         ffmpeg 参数构建、HDR tonemap、输出命名、硬件编码探测;Settings
 internal/clip           剪辑时间解析(hh:mm:ss/mm:ss/秒)与窗口校验(必须 > 5 分钟)
 internal/runner         批量队列、并发、取消、进度解析;Job
-internal/validate       校验:remote(拉取/缓存)+ engine(声明式规则)+ rules(类型/示例)
+internal/validate       校验:remote(拉取/缓存)+ engine(声明式规则)+ spec(内置规格,对齐 Java checkVideoSpec)+ rules(类型/示例)
 internal/update         自更新:版本比较、manifest/GitHub 源、下载+sha256、替换 exe
 frontend/               Svelte 界面(src/App.svelte 为主)
 docs/                   文档(本目录)
@@ -50,13 +50,15 @@ update ──▶ (标准库)
 ```
 probe(MediaInfo) → framedetect.Detect(ffprobe -skip_frame nokey) → FrameReport
 ```
-秒级,不解码全片。
+秒级,不解码全片;报告包含实际/估算帧数、名义/平均/计算帧率、VFR、关键帧数量与平均/最大间隔、完整关键帧时间点。
 
 **校验**(独立)
 ```
-remote.Fetch(远端→失败回退缓存) → 对目标文件 probe(+framedetect)
-  → engine.Evaluate(逐条规则) → Report
+spec.CheckSpec(内置:时长/分辨率/码率/帧率, 对齐 Java checkVideoSpec)
+  + remote.Fetch(远端→失败回退缓存) → engine.Evaluate(逐条远程规则)
+  → 合并 Report(离线时仅内置规格)
 ```
+对目标文件 probe(+framedetect);内置规格校验始终执行,远程规则可用与否只影响叠加部分。
 
 **自更新**(独立)
 ```
@@ -70,6 +72,7 @@ CheckUpdate(manifest|github) → 比较版本 → Download(流式+sha256)
 
 | 变量 | 用途 | 缺省 |
 |------|------|------|
+| `VIDEO_TOOLS_APP_TITLE` | 窗口/界面标题 | `师说转码校验工具` |
 | `VIDEO_TOOLS_RULES_URL` | 校验规则 Base(不含路径) | 空 → 仅用本地缓存 |
 | `VIDEO_TOOLS_RULES_SCENE` | 校验场景 | `classroom` |
 | `VIDEO_TOOLS_UPDATE_SOURCE` | `manifest` / `github` | `manifest` |

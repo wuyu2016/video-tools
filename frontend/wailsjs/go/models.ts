@@ -37,11 +37,15 @@ export namespace framedetect {
 	    nbFrames: number;
 	    estimated: boolean;
 	    fps: number;
+	    computedFps: number;
 	    rFrameRate: string;
 	    avgFrameRate: string;
 	    isVfr: boolean;
+	    duration: number;
 	    keyframes: number[];
 	    keyframeCount: number;
+	    avgKeyframeInterval: number;
+	    maxKeyframeInterval: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new FrameReport(source);
@@ -52,11 +56,15 @@ export namespace framedetect {
 	        this.nbFrames = source["nbFrames"];
 	        this.estimated = source["estimated"];
 	        this.fps = source["fps"];
+	        this.computedFps = source["computedFps"];
 	        this.rFrameRate = source["rFrameRate"];
 	        this.avgFrameRate = source["avgFrameRate"];
 	        this.isVfr = source["isVfr"];
+	        this.duration = source["duration"];
 	        this.keyframes = source["keyframes"];
 	        this.keyframeCount = source["keyframeCount"];
+	        this.avgKeyframeInterval = source["avgKeyframeInterval"];
+	        this.maxKeyframeInterval = source["maxKeyframeInterval"];
 	    }
 	}
 
@@ -65,6 +73,7 @@ export namespace framedetect {
 export namespace main {
 	
 	export class EnvView {
+	    title: string;
 	    ok: boolean;
 	    ffmpeg: string;
 	    ffprobe: string;
@@ -79,6 +88,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
 	        this.ok = source["ok"];
 	        this.ffmpeg = source["ffmpeg"];
 	        this.ffprobe = source["ffprobe"];
@@ -383,6 +393,7 @@ export namespace validate {
 	export class Report {
 	    path: string;
 	    version: number;
+	    note?: string;
 	    passed: boolean;
 	    errorCount: number;
 	    warnCount: number;
@@ -398,6 +409,7 @@ export namespace validate {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.version = source["version"];
+	        this.note = source["note"];
 	        this.passed = source["passed"];
 	        this.errorCount = source["errorCount"];
 	        this.warnCount = source["warnCount"];

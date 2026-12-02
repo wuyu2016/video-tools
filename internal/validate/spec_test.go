@@ -1,0 +1,81 @@
+package validate
+
+import (
+	"strings"
+	"testing"
+
+	"edu.shishuo.tech/video-tools/internal/framedetect"
+	"edu.shishuo.tech/video-tools/internal/probe"
+)
+
+func specInfo(w, h int, dur float64, bitrate, frames int64) *probe.MediaInfo {
+	return &probe.MediaInfo{
+		Duration: dur,
+		BitRate:  bitrate,
+		Video:    &probe.VideoStream{Width: w, Height: h, Codec: "h264", NbFrames: frames},
+	}
+}
+
+func resultByID(rs []Result, id string) *Result {
+	for i := range rs {
+		if rs[i].RuleID == id {
+			return &rs[i]
+		}
+	}
+	return nil
+}
+
+func TestCheckSpecPass(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	info := specInfo(1920, 1080, 1800, 4_000_000, 45000)
+	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+	for _, r := range CheckSpec(info, fr, cfg) {
+		if r.Status != StatusPass {
+			t.Errorf("%s should pass: %s", r.RuleID, r.Message)
+		}
+	}
+}
+
+func TestCheckSpecPortraitPass(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	info := specInfo(1080, 1920, 1800, 3_000_000, 45000)
+	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+	if r := resultByID(CheckSpec(info, fr, cfg), "spec_resolution"); r == nil || r.Status != StatusPass {
+		t.Fatalf("portrait 1080x1920 should pass: %+v", r)
+	}
+}
+
+func TestCheckSpecFailures(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	fr25 := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+
+	cases := []struct {
+		name  string
+		info  *probe.MediaInfo
+		fr    *framedetect.FrameReport
+		rules []string
+		want  []string
+	}{
+		{"too short", specInfo(1280, 720, 100, 5_000_000, 2500), &framedetect.FrameReport{NbFrames: 2500, Duration: 100, ComputedFPS: 25}, []string{"spec_duration"}, []string{"时长过短"}},
+		{"too long", specInfo(1280, 720, 4000, 5_000_000, 100000), &framedetect.FrameReport{NbFrames: 100000, Duration: 4000, ComputedFPS: 25}, []string{"spec_duration"}, []string{"≤", "剪辑"}},
+		{"low resolution", specInfo(640, 360, 1800, 5_000_000, 45000), fr25, []string{"spec_resolution"}, []string{"短边", "长边"}},
+		{"low bitrate", specInfo(1280, 720, 1800, 1_000_000, 45000), fr25, []string{"spec_bitrate"}, []string{"≥2000"}},
+		{"low fps", specInfo(1280, 720, 2000, 5_000_000, 32000), &framedetect.FrameReport{NbFrames: 32000, Duration: 2000, ComputedFPS: 16}, []string{"spec_fps"}, []string{"16.00"}},
+		{"unknown fps", specInfo(1280, 720, 1800, 5_000_000, 0), &framedetect.FrameReport{}, []string{"spec_fps"}, []string{"无法确认"}},
+	}
+	for _, c := range cases {
+		res := CheckSpec(c.info, c.fr, cfg)
+		for i, id := range c.rules {
+			r := resultByID(res, id)
+			if r == nil {
+				t.Fatalf("%s: missing %s", c.name, id)
+			}
+			if r.Status != StatusFail {
+				t.Errorf("%s: %s status = %s, want fail", c.name, id, r.Status)
+			}
+			if !strings.Contains(r.Message, c.want[i]) {
+				t.Errorf("%s: %s message %q missing %q", c.name, id, r.Message, c.want[i])
+			}
+		}
+	}
+}

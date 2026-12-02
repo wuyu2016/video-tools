@@ -33,6 +33,16 @@ import (
 
 const appVersionDefault = "0.1.0"
 
+// defaultAppTitle is used when VIDEO_TOOLS_APP_TITLE is empty.
+const defaultAppTitle = "师说转码校验工具"
+
+func appTitle() string {
+	if t := strings.TrimSpace(os.Getenv("VIDEO_TOOLS_APP_TITLE")); t != "" {
+		return t
+	}
+	return defaultAppTitle
+}
+
 // appVersion and update-source defaults are overridable at build time:
 // -ldflags "-X main.appVersion=x.y.z -X main.defaultUpdateRepo=owner/repo ...".
 // Environment variables still take precedence at runtime.
@@ -158,6 +168,7 @@ func (a *App) ensure() error {
 
 // EnvView is shown in the header to confirm which ffmpeg is in use.
 type EnvView struct {
+	Title      string   `json:"title"`
 	OK         bool     `json:"ok"`
 	FFmpeg     string   `json:"ffmpeg"`
 	FFprobe    string   `json:"ffprobe"`
@@ -169,7 +180,7 @@ type EnvView struct {
 
 // GetEnv reports the resolved ffmpeg binaries and hardware encoders.
 func (a *App) GetEnv() EnvView {
-	v := EnvView{OK: a.binErr == nil, HWEncoders: a.hwEncoders}
+	v := EnvView{Title: appTitle(), OK: a.binErr == nil, HWEncoders: a.hwEncoders}
 	if a.binErr != nil {
 		v.Error = a.binErr.Error()
 		return v
@@ -247,6 +258,39 @@ func (a *App) AddFiles(paths []string) ([]runner.Job, error) {
 		return nil, err
 	}
 	return a.runner.Add(paths), nil
+}
+
+// AddPaths accepts dropped files and folders, expands folders recursively and
+// queues every discovered video.
+func (a *App) AddPaths(paths []string) ([]runner.Job, error) {
+	if err := a.ensure(); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	files := make([]string, 0, len(paths))
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			files = append(files, p)
+		}
+	}
+	for _, p := range paths {
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if st.IsDir() {
+			for _, f := range scanVideos(p) {
+				add(f)
+			}
+		} else if videoExts[strings.ToLower(filepath.Ext(p))] {
+			add(p)
+		}
+	}
+	if len(files) == 0 {
+		return []runner.Job{}, nil
+	}
+	return a.runner.Add(files), nil
 }
 
 // RemoveJob removes a non-running job.
@@ -353,19 +397,26 @@ type ValidateView struct {
 	Error  string           `json:"error,omitempty"`
 }
 
-// Validate checks each path against the ruleset (remote first, cached fallback).
+// Validate runs the built-in spec checks (duration/resolution/bitrate/fps, same
+// thresholds as the Java backend) and additionally applies remote rules when a
+// ruleset is available. Offline only limits the remote part.
 func (a *App) Validate(paths []string) ([]ValidateView, error) {
 	if a.binErr != nil {
 		return nil, a.binErr
 	}
-	if a.remote == nil {
-		return nil, errors.New("校验未初始化")
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-	defer cancel()
-	fetched, err := a.remote.Fetch(ctx)
-	if err != nil {
-		return nil, err
+	var ruleset *validate.Ruleset
+	var fetchedAt time.Time
+	note := ""
+	if a.remote != nil {
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		fetched, err := a.remote.Fetch(ctx)
+		cancel()
+		if err == nil && fetched != nil {
+			ruleset = fetched.Ruleset
+			fetchedAt = fetched.FetchedAt
+		} else {
+			note = "未获取到远程规则，仅执行本地规格校验"
+		}
 	}
 	out := make([]ValidateView, 0, len(paths))
 	for _, p := range paths {
@@ -375,8 +426,15 @@ func (a *App) Validate(paths []string) ([]ValidateView, error) {
 			continue
 		}
 		frame, _ := framedetect.Detect(a.bin.FFprobe, info)
-		rep := validate.Evaluate(info, frame, fetched.Ruleset)
-		rep.FetchedAt = fetched.FetchedAt
+		results := validate.CheckSpec(info, frame, validate.DefaultSpecConfig())
+		version := 0
+		if ruleset != nil {
+			rr := validate.Evaluate(info, frame, ruleset)
+			results = append(results, rr.Results...)
+			version = rr.Version
+		}
+		rep := validate.NewReport(p, version, fetchedAt, results)
+		rep.Note = note
 		a.mu.Lock()
 		a.reports[p] = rep
 		a.infos[p] = info
@@ -407,7 +465,7 @@ func (a *App) RulesStatus() RulesStatusView {
 	if ok {
 		return RulesStatusView{Available: true, Source: "cache", Version: v, FetchedAt: at.Format(time.RFC3339)}
 	}
-	return RulesStatusView{Available: false, Error: "暂无校验规则：联网获取或载入示例规则"}
+	return RulesStatusView{Available: false, Error: "暂无远程规则：仍可执行本地规格校验，可载入示例规则"}
 }
 
 // LoadMockRules caches the built-in sample ruleset so validation works offline.

@@ -14,14 +14,18 @@ import (
 
 // FrameReport is the result of frame detection.
 type FrameReport struct {
-	NbFrames      int64     `json:"nbFrames"`
-	Estimated     bool      `json:"estimated"`
-	FPS           float64   `json:"fps"`
-	RFrameRate    string    `json:"rFrameRate"`
-	AvgFrameRate  string    `json:"avgFrameRate"`
-	IsVFR         bool      `json:"isVfr"`
-	Keyframes     []float64 `json:"keyframes"`
-	KeyframeCount int       `json:"keyframeCount"`
+	NbFrames            int64     `json:"nbFrames"`
+	Estimated           bool      `json:"estimated"`
+	FPS                 float64   `json:"fps"`
+	ComputedFPS         float64   `json:"computedFps"`
+	RFrameRate          string    `json:"rFrameRate"`
+	AvgFrameRate        string    `json:"avgFrameRate"`
+	IsVFR               bool      `json:"isVfr"`
+	Duration            float64   `json:"duration"`
+	Keyframes           []float64 `json:"keyframes"`
+	KeyframeCount       int       `json:"keyframeCount"`
+	AvgKeyframeInterval float64   `json:"avgKeyframeInterval"`
+	MaxKeyframeInterval float64   `json:"maxKeyframeInterval"`
 }
 
 const maxKeyframes = 20000
@@ -44,10 +48,22 @@ func Detect(ffprobe string, info *probe.MediaInfo) (*FrameReport, error) {
 	if info == nil {
 		return rep, nil
 	}
+	rep.Duration = info.Duration
+	if info.Duration > 0 && rep.NbFrames > 0 {
+		rep.ComputedFPS = float64(rep.NbFrames) / info.Duration
+	}
 	keyframes, err := keyframeTimes(ffprobe, info.Path)
 	if err == nil {
 		rep.Keyframes = keyframes
 		rep.KeyframeCount = len(keyframes)
+		if n := len(keyframes); n > 1 {
+			for i := 1; i < n; i++ {
+				if gap := keyframes[i] - keyframes[i-1]; gap > rep.MaxKeyframeInterval {
+					rep.MaxKeyframeInterval = gap
+				}
+			}
+			rep.AvgKeyframeInterval = (keyframes[n-1] - keyframes[0]) / float64(n-1)
+		}
 	}
 	return rep, nil
 }
