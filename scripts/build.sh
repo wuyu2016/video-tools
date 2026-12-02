@@ -99,7 +99,8 @@ fetch_archive() {
 
   if [ ! -f "$archive" ]; then
     command -v curl >/dev/null 2>&1 || { warn "缺少 curl 无法下载 $url"; return 1; }
-    log "  下载 ffmpeg: $url"
+    # 必须写 stderr:stdout 被 resolve_ffmpeg 的调用方捕获为路径
+    printf '  下载 ffmpeg: %s\n' "$url" >&2
     curl -fL --retry 3 -o "$archive" "$url" || return 1
   fi
 
@@ -150,9 +151,13 @@ stage_binaries() {
     cp "$(command -v ffprobe)" "$BIN_DIR/ffprobe$exe"
     return 0
   fi
-  fm="$(find "$src" -type f \( -name ffmpeg -o -name ffmpeg.exe \) 2>/dev/null | head -n1)"
-  fp="$(find "$src" -type f \( -name ffprobe -o -name ffprobe.exe \) 2>/dev/null | head -n1)"
-  [ -n "$fm" ] && [ -n "$fp" ] || return 1
+  # 用子 shell + || true 屏蔽 find 的 SIGPIPE,避免 pipefail 让赋值失败
+  fm="$( (find "$src" -type f \( -name ffmpeg -o -name ffmpeg.exe \) 2>/dev/null || true) | head -n1 )"
+  fp="$( (find "$src" -type f \( -name ffprobe -o -name ffprobe.exe \) 2>/dev/null || true) | head -n1 )"
+  if [ -z "$fm" ] || [ -z "$fp" ]; then
+    warn "  来源目录中缺少 ffmpeg/ffprobe: $src"
+    return 1
+  fi
   cp "$fm" "$BIN_DIR/ffmpeg$exe"
   cp "$fp" "$BIN_DIR/ffprobe$exe"
 }
