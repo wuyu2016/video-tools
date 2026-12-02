@@ -9,6 +9,8 @@
 #                                     (适合 macOS:由 ffbin 探测 brew 等目录);
 #   - 其余情况跳过该平台。
 # 注:显式给了 URL/LOCAL 时总是内嵌(覆盖 EMBED=0)。
+# 注:VIDEO_TOOLS_UPDATE_SOURCE/URL/REPO 会以 -ldflags 注入为更新源默认值
+#     (运行期环境变量优先;macOS 不注入,暂不支持自更新)。
 #
 # 产物输出到 dist/,并附带 LICENSE/NOTICE 与 SHA256SUMS。
 #
@@ -154,13 +156,11 @@ stage_binaries() {
 }
 
 run_wails() {
-  local os="$1" arch="$2" tags="$3" out="$4"
+  local os="$1" arch="$2" tags="$3" out="$4" ldflags="$5"
   if [ -n "$tags" ]; then
-    wails build -clean -platform "$os/$arch" -tags "$tags" \
-      -ldflags "-X main.appVersion=${APP_VERSION}" -o "$out"
+    wails build -clean -platform "$os/$arch" -tags "$tags" -ldflags "$ldflags" -o "$out"
   else
-    wails build -clean -platform "$os/$arch" \
-      -ldflags "-X main.appVersion=${APP_VERSION}" -o "$out"
+    wails build -clean -platform "$os/$arch" -ldflags "$ldflags" -o "$out"
   fi
 }
 
@@ -206,10 +206,27 @@ for t in $TARGETS; do
     log "  不内嵌 ffmpeg(运行期使用用户本机安装的 ffmpeg)"
   fi
 
+  # 更新源默认值:环境变量/.env 在构建时注入产物(运行期环境变量仍优先)。
+  # macOS 产物为 .app.zip,自更新替换主程序不适用,故不注入。
+  ldflags="-X main.appVersion=${APP_VERSION}"
+  upd_src="$(get_var VIDEO_TOOLS_UPDATE_SOURCE)"
+  upd_url="$(get_var VIDEO_TOOLS_UPDATE_URL)"
+  upd_repo="$(get_var VIDEO_TOOLS_UPDATE_REPO)"
+  if [ -n "$upd_src$upd_url$upd_repo" ]; then
+    if [ "$os" = "darwin" ]; then
+      log "  macOS 暂不支持自更新,不注入更新源默认值"
+    else
+      [ -n "$upd_src" ]  && ldflags="$ldflags -X main.defaultUpdateSource=$upd_src"
+      [ -n "$upd_url" ]  && ldflags="$ldflags -X main.defaultUpdateURL=$upd_url"
+      [ -n "$upd_repo" ] && ldflags="$ldflags -X main.defaultUpdateRepo=$upd_repo"
+      log "  注入更新源默认值(source=${upd_src:--} repo=${upd_repo:--} url=${upd_url:--})"
+    fi
+  fi
+
   if [ "$DRY_RUN" = "1" ]; then
     tag_disp=""
     [ -n "$target_tags" ] && tag_disp="-tags \"$target_tags\" "
-    log "  [dry-run] wails build -clean -platform $os/$arch ${tag_disp}-ldflags \"-X main.appVersion=$APP_VERSION\" -o video-tools-$os-$arch"
+    log "  [dry-run] wails build -clean -platform $os/$arch ${tag_disp}-ldflags \"$ldflags\" -o video-tools-$os-$arch"
     add_built "$t"; continue
   fi
 
@@ -220,7 +237,7 @@ for t in $TARGETS; do
     fi
   fi
 
-  if run_wails "$os" "$arch" "$target_tags" "video-tools-${os}-${arch}"; then
+  if run_wails "$os" "$arch" "$target_tags" "video-tools-${os}-${arch}" "$ldflags"; then
     app="$(ls -1 build/bin/video-tools-${os}-${arch}*.app 2>/dev/null | head -n1 || true)"
     out="$(ls -1 build/bin/video-tools-${os}-${arch}* 2>/dev/null | head -n1 || true)"
     if [ -n "$app" ] && command -v zip >/dev/null 2>&1; then
@@ -249,6 +266,8 @@ if [ -f LICENSE ]; then cp -f LICENSE "$DIST/" 2>/dev/null || true; fi
 if [ -f NOTICE ];  then cp -f NOTICE  "$DIST/" 2>/dev/null || true; fi
 ( cd "$DIST" && (command -v sha256sum >/dev/null 2>&1 && sha256sum video-tools-* > SHA256SUMS 2>/dev/null || \
                  command -v shasum    >/dev/null 2>&1 && shasum -a 256 video-tools-* > SHA256SUMS 2>/dev/null) ) || true
+# 自更新识别 *.sha256 校验文件,额外复制一份
+( cd "$DIST" && [ -f SHA256SUMS ] && cp -f SHA256SUMS SHA256SUMS.sha256 ) || true
 
 log ""
 log "===== 汇总 ====="

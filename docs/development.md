@@ -75,6 +75,8 @@ CheckUpdate(manifest|github) → 比较版本 → Download(流式+sha256)
 | `VIDEO_TOOLS_UPDATE_URL` | manifest 清单地址 | 空 → 未配置 |
 | `VIDEO_TOOLS_UPDATE_REPO` | GitHub `owner/repo` | 空 |
 
+> 构建时注入:[`scripts/build.sh`](../scripts/build.sh) 会把 `VIDEO_TOOLS_UPDATE_SOURCE/URL/REPO` 以 `-ldflags` 写入产物作为默认值;运行期环境变量/`.env` 仍优先。macOS 不注入(产物为 `.app.zip`,暂不支持自更新)。CI 默认注入 `github` + 当前仓库,可用仓库 Variables `VIDEO_TOOLS_UPDATE_SOURCE` / `VIDEO_TOOLS_UPDATE_URL` / `VIDEO_TOOLS_UPDATE_REPO` 覆盖。
+
 本地文件(均在用户目录):
 
 - 规则缓存:`<UserCacheDir>/video-tools/rules.json`
@@ -117,7 +119,7 @@ bash scripts/build.sh              # 按 BUILD_TARGETS;缺省=windows/amd64 linu
 DRY_RUN=1 bash scripts/build.sh    # 只打印计划,不编译
 ```
 
-相关 `.env` 键:`APP_VERSION`、`BUILD_TARGETS`、`FFMPEG_URL_<os>_<arch>`(下载内嵌)、`FFMPEG_LOCAL_<os>_<arch>`(本地目录)、`EMBED_<os>_<arch>`(是否内嵌,默认 1;显式 URL/LOCAL 时仍内嵌)。逐个目标:有下载地址/本地目录/主机系统 ffmpeg 才构建,否则跳过;`EMBED_<os>_<arch>=0` 时直接不内嵌、不带 `embedff` 标签(运行期用用户 ffmpeg)。产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS)。构建前后会备份并恢复 `internal/ffbin/bin/`,避免污染仓库。
+相关 `.env` 键:`APP_VERSION`、`BUILD_TARGETS`、`FFMPEG_URL_<os>_<arch>`(下载内嵌)、`FFMPEG_LOCAL_<os>_<arch>`(本地目录)、`EMBED_<os>_<arch>`(是否内嵌,默认 1;显式 URL/LOCAL 时仍内嵌)、`VIDEO_TOOLS_UPDATE_*`(作为更新源默认值注入,仅非 darwin)。逐个目标:有下载地址/本地目录/主机系统 ffmpeg 才构建,否则跳过;`EMBED_<os>_<arch>=0` 时直接不内嵌、不带 `embedff` 标签(运行期用用户 ffmpeg)。产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS/SHA256SUMS.sha256)。构建前后会备份并恢复 `internal/ffbin/bin/`,避免污染仓库。
 
 > **macOS**:Homebrew 装的是动态链接 ffmpeg,内嵌后不可跨机分发,故默认 `EMBED_darwin_arm64=0`;运行时 `ffbin` 会自动发现 `/opt/homebrew/bin` 等目录(见 README「ffmpeg 二进制来源」),也可用 `VIDEO_TOOLS_FFMPEG` / `VIDEO_TOOLS_FFPROBE` / `VIDEO_TOOLS_FFMPEG_DIR` 覆盖。
 

@@ -44,6 +44,11 @@ jobs:
       FFMPEG_URL_windows_amd64: ${{ vars.FFMPEG_URL_WINDOWS_AMD64 }}
       FFMPEG_URL_linux_amd64: ${{ vars.FFMPEG_URL_LINUX_AMD64 }}
       FFMPEG_URL_darwin_arm64: ${{ vars.FFMPEG_URL_DARWIN_ARM64 }}
+      # 更新源默认值(构建时注入产物;运行期环境变量仍优先)。
+      # 默认 github + 当前仓库,可在 Variables 覆盖;macOS 不注入(build.sh 跳过)。
+      VIDEO_TOOLS_UPDATE_SOURCE: ${{ vars.VIDEO_TOOLS_UPDATE_SOURCE || 'github' }}
+      VIDEO_TOOLS_UPDATE_URL: ${{ vars.VIDEO_TOOLS_UPDATE_URL }}
+      VIDEO_TOOLS_UPDATE_REPO: ${{ vars.VIDEO_TOOLS_UPDATE_REPO || github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -139,6 +144,8 @@ jobs:
           [ -n "$lic" ] && cp -f "$lic" release/ || true
           [ -n "$not" ] && cp -f "$not" release/ || true
           ( cd release && sha256sum video-tools-* > SHA256SUMS )
+          # 自更新识别 *.sha256 校验文件,额外发布一份
+          cp -f release/SHA256SUMS release/SHA256SUMS.sha256
           ls -l release
 
       - name: Publish GitHub Release

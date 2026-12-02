@@ -70,3 +70,26 @@ func TestValidateOfflineWithMockRules(t *testing.T) {
 		t.Error("expected rule results")
 	}
 }
+
+func TestUpdateConfigDefaults(t *testing.T) {
+	oldSrc, oldURL, oldRepo := defaultUpdateSource, defaultUpdateURL, defaultUpdateRepo
+	defer func() {
+		defaultUpdateSource, defaultUpdateURL, defaultUpdateRepo = oldSrc, oldURL, oldRepo
+	}()
+	defaultUpdateSource, defaultUpdateURL, defaultUpdateRepo = "github", "https://example.test/update.json", "baked/repo"
+	t.Setenv("VIDEO_TOOLS_UPDATE_SOURCE", "")
+	t.Setenv("VIDEO_TOOLS_UPDATE_URL", "")
+	t.Setenv("VIDEO_TOOLS_UPDATE_REPO", "")
+
+	cfg := (&App{}).updateConfig()
+	if cfg.Source != "github" || cfg.ManifestURL != "https://example.test/update.json" || cfg.GitHubRepo != "baked/repo" {
+		t.Fatalf("baked defaults not applied: %+v", cfg)
+	}
+
+	t.Setenv("VIDEO_TOOLS_UPDATE_SOURCE", "manifest")
+	t.Setenv("VIDEO_TOOLS_UPDATE_REPO", "env/repo")
+	cfg = (&App{}).updateConfig()
+	if cfg.Source != "manifest" || cfg.GitHubRepo != "env/repo" {
+		t.Fatalf("env should override baked defaults: %+v", cfg)
+	}
+}

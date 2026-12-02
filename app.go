@@ -31,8 +31,15 @@ import (
 
 const appVersionDefault = "0.1.0"
 
-// appVersion is overridable at build time: -ldflags "-X main.appVersion=x.y.z".
-var appVersion = appVersionDefault
+// appVersion and update-source defaults are overridable at build time:
+// -ldflags "-X main.appVersion=x.y.z -X main.defaultUpdateRepo=owner/repo ...".
+// Environment variables still take precedence at runtime.
+var (
+	appVersion          = appVersionDefault
+	defaultUpdateSource string
+	defaultUpdateURL    string
+	defaultUpdateRepo   string
+)
 
 // defaultRulesScene is used when VIDEO_TOOLS_RULES_SCENE is not set. The 师说
 // open API is not open yet; when the base URL is empty only the cache is used.
@@ -95,19 +102,12 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) initUpdater() {
-	src := os.Getenv("VIDEO_TOOLS_UPDATE_SOURCE")
-	manifestURL := os.Getenv("VIDEO_TOOLS_UPDATE_URL")
-	repo := os.Getenv("VIDEO_TOOLS_UPDATE_REPO")
-	if src == "" && manifestURL == "" && repo == "" {
+	cfg := a.updateConfig()
+	if cfg.Source == "" && cfg.ManifestURL == "" && cfg.GitHubRepo == "" {
 		a.updateErr = errors.New("未配置更新源")
 		return
 	}
-	up, err := update.New(update.Config{
-		Current:     appVersion,
-		Source:      src,
-		ManifestURL: manifestURL,
-		GitHubRepo:  repo,
-	})
+	up, err := update.New(cfg)
 	if err != nil {
 		a.updateErr = err
 		return
@@ -121,6 +121,25 @@ func (a *App) initUpdater() {
 			wruntime.EventsEmit(a.ctx, "update:available", res)
 		}
 	}()
+}
+
+// updateConfig: env vars win over defaults baked at build time.
+func (a *App) updateConfig() update.Config {
+	return update.Config{
+		Current:     appVersion,
+		Source:      firstNonEmpty(os.Getenv("VIDEO_TOOLS_UPDATE_SOURCE"), defaultUpdateSource),
+		ManifestURL: firstNonEmpty(os.Getenv("VIDEO_TOOLS_UPDATE_URL"), defaultUpdateURL),
+		GitHubRepo:  firstNonEmpty(os.Getenv("VIDEO_TOOLS_UPDATE_REPO"), defaultUpdateRepo),
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (a *App) ensure() error {

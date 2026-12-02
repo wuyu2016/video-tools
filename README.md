@@ -107,6 +107,8 @@ wails build -tags embedff
 
 以上地址/源也可写入**程序同目录的 `.env`**(模板见 [`.env.example`](.env.example));真实环境变量优先,`.env` 不入库。开源使用:复制 `.env.example` 为 `.env` 后填入自己的地址即可,无需改代码。
 
+`scripts/build.sh` 会在构建时把上述三项作为默认值注入产物(运行期仍可覆盖);macOS 产物不注入。GitHub Release 同时附带 `SHA256SUMS` 与 `SHA256SUMS.sha256`,自更新下载时自动校验。
+
 manifest 清单格式(`assets` 以 `osp-arch` 为键,含 `url` / `sha256` / `size`):
 
 ```json
