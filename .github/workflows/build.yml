@@ -40,10 +40,11 @@ jobs:
             embed: 0
     env:
       # 若在仓库 Variables 中配置了这些地址,脚本会下载对应的 ffmpeg 内嵌;
-      # 否则回退安装运行器自带的 ffmpeg(见 Ensure ffmpeg 步骤)。
-      FFMPEG_URL_windows_amd64: ${{ vars.FFMPEG_URL_WINDOWS_AMD64 }}
-      FFMPEG_URL_linux_amd64: ${{ vars.FFMPEG_URL_LINUX_AMD64 }}
+      # 未配置时用下方 BtbN 静态包默认地址(含 x264/zscale),不再回退运行器自带 ffmpeg。
+      FFMPEG_URL_windows_amd64: ${{ vars.FFMPEG_URL_WINDOWS_AMD64 || 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip' }}
+      FFMPEG_URL_linux_amd64: ${{ vars.FFMPEG_URL_LINUX_AMD64 || 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz' }}
       FFMPEG_URL_darwin_arm64: ${{ vars.FFMPEG_URL_DARWIN_ARM64 }}
+      # macOS 不内嵌(embed=0),此处保持为空。
       # 更新源默认值(构建时注入产物;运行期环境变量仍优先)。
       # 默认 github + 当前仓库,可在 Variables 覆盖;macOS 不注入(build.sh 跳过)。
       VIDEO_TOOLS_UPDATE_SOURCE: ${{ vars.VIDEO_TOOLS_UPDATE_SOURCE || 'github' }}
@@ -104,8 +105,10 @@ jobs:
           WAILS_TAGS: ${{ matrix.wails_tags }}
           TARGET_EMBED: ${{ matrix.embed }}
           APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          FAIL_ON_SKIP: '1'
         run: |
           set -euo pipefail
+          echo "ffmpeg: $(command -v ffmpeg || echo none); ffprobe: $(command -v ffprobe || echo none)"
           os="${BUILD_TARGETS%%/*}"; arch="${BUILD_TARGETS##*/}"
           export "EMBED_${os}_${arch}=${TARGET_EMBED}"
           bash scripts/build.sh
@@ -113,7 +116,11 @@ jobs:
       - name: Test
         shell: bash
         run: |
-          # frontend/dist 此时已由 wails build 生成,便于 main 包 embed 编译
+          # main 包 embed 需要 frontend/dist;若 Build 未产出则补建(避免误报 embed 缺失)
+          if [ ! -d frontend/dist ]; then
+            echo "frontend/dist 缺失,重新构建前端"
+            ( cd frontend && npm ci && npm run build )
+          fi
           go test ./...
 
       - name: Upload artifacts

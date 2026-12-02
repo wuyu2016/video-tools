@@ -18,6 +18,7 @@
 #   bash scripts/build.sh            # 构建 BUILD_TARGETS,缺省=windows/amd64 linux/amd64 darwin/arm64
 #   DRY_RUN=1 bash scripts/build.sh  # 只打印计划,不编译
 #   BUILD_TARGETS="windows/amd64 linux/amd64" bash scripts/build.sh
+#   FAIL_ON_SKIP=1 bash scripts/build.sh  # 有目标被跳过时以非零退出(CI 用)
 #
 # 说明:darwin/linux 的 Wails 构建依赖各自原生工具链,通常需在对应系统或 CI 矩阵
 # 上运行本脚本;在 Windows 上跨编 *nix 目标一般会失败,脚本会记录并跳过。
@@ -64,6 +65,7 @@ APP_VERSION="${APP_VERSION:-0.1.0}"
 TARGETS="${BUILD_TARGETS:-windows/amd64 linux/amd64 darwin/arm64}"
 TARGETS="${TARGETS//,/ }"
 DRY_RUN="${DRY_RUN:-0}"
+FAIL_ON_SKIP="${FAIL_ON_SKIP:-0}"
 
 BIN_DIR="$ROOT/internal/ffbin/bin"
 CACHE_DIR="$ROOT/third_party/ffmpeg"
@@ -276,4 +278,11 @@ log "已跳过: ${SKIP_LIST:-(无)}"
 log "失败  : ${FAIL_LIST:-(无)}"
 log "产物目录: dist/"
 
-[ "$FAIL_COUNT" -eq 0 ]
+if [ "$FAIL_COUNT" -ne 0 ]; then
+  exit 1
+fi
+if [ "$FAIL_ON_SKIP" = "1" ] && [ "$SKIP_COUNT" -ne 0 ]; then
+  warn "FAIL_ON_SKIP=1 且存在被跳过的目标,视为失败(检查 ffmpeg 来源配置)"
+  exit 1
+fi
+exit 0
