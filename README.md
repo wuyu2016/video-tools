@@ -23,9 +23,13 @@
 
 启动时按以下顺序解析 `ffmpeg` / `ffprobe`:
 
-1. **内嵌**(`embedff` 构建):解压到用户缓存目录;
-2. **旁置**:程序同目录或其 `bin/` 下的 `ffmpeg(.exe)` / `ffprobe(.exe)`;
-3. **PATH**:系统已安装的 ffmpeg。
+1. **环境变量**:`VIDEO_TOOLS_FFMPEG` + `VIDEO_TOOLS_FFPROBE`(完整路径),或 `VIDEO_TOOLS_FFMPEG_DIR`(所在目录);
+2. **内嵌**(`embedff` 构建):解压到用户缓存目录;
+3. **旁置**:程序同目录或其 `bin/` 下的 `ffmpeg(.exe)` / `ffprobe(.exe)`;
+4. **常见安装目录**:macOS `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`、`/usr/bin`、`/bin`;Linux `/usr/local/bin`、`/usr/bin`、`/snap/bin`、`/bin`;
+5. **PATH**:系统已安装的 ffmpeg。
+
+> macOS 打包(GUI 进程)PATH 极简,通常找不到 `brew install ffmpeg` 装的二进制;第 4 步会自动发现 Homebrew 路径。因此 macOS 默认**不内嵌**(`EMBED_darwin_arm64=0`),直接用用户本机 ffmpeg;也可用上面的环境变量覆盖。
 
 > HDR → SDR 的 tonemap 依赖 ffmpeg 内置 `zscale`(官方全量构建、gyan.dev `full` 构建均包含)。
 
@@ -37,14 +41,14 @@
 # 开发(热重载)
 wails dev
 
-# 生产构建(默认:运行时按 旁置/PATH 查找 ffmpeg)
+# 生产构建(默认:运行时按 环境变量/旁置/常见目录/PATH 查找 ffmpeg)
 wails build
 # 产物:build/bin/video-tools.exe
 ```
 
 前端单独构建:`cd frontend && npm install && npm run build`。
 
-**一键多平台构建(读 `.env`)**:`scripts/build.sh` 按 `BUILD_TARGETS`(默认 **windows/amd64 · linux/amd64 · darwin/arm64**)逐平台处理——有 `FFMPEG_URL_<os>_<arch>` 就下载内嵌、有 `FFMPEG_LOCAL_<os>_<arch>` 就用本地目录、主机平台可复用系统 ffmpeg,否则跳过;产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS)。详见 [docs/development.md](docs/development.md)。
+**一键多平台构建(读 `.env`)**:`scripts/build.sh` 按 `BUILD_TARGETS`(默认 **windows/amd64 · linux/amd64 · darwin/arm64**)逐平台处理——有 `FFMPEG_URL_<os>_<arch>` 就下载内嵌、有 `FFMPEG_LOCAL_<os>_<arch>` 就用本地目录、主机平台可复用系统 ffmpeg,否则跳过。`EMBED_<os>_<arch>=0` 表示该平台**不内嵌**(运行期用用户 ffmpeg,默认 darwin);显式给 URL/LOCAL 时仍内嵌。产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS)。详见 [docs/development.md](docs/development.md)。
 
 ## 内嵌打包(可选,开箱即用)
 

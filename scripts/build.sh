@@ -2,19 +2,23 @@
 # build.sh — .env 驱动的跨平台构建脚本
 #
 # 读取项目根目录 .env(真实环境变量优先),按 BUILD_TARGETS 逐平台构建:
-#   - 若配置了 FFMPEG_URL_<os>_<arch>   → 下载压缩包并内嵌;
-#   - 或 FFMPEG_LOCAL_<os>_<arch>       → 用本地目录(含 ffmpeg/ffprobe)内嵌;
-#   - 或目标=主机平台且系统已装 ffmpeg  → 复用系统二进制内嵌;
-#   - 都不满足则跳过该平台(不构建)。
+#   - 配置了 FFMPEG_URL_<os>_<arch>  → 下载压缩包并内嵌;
+#   - 或 FFMPEG_LOCAL_<os>_<arch>    → 用本地目录(含 ffmpeg/ffprobe)内嵌;
+#   - 或目标=主机平台且系统已装 ffmpeg → 复用系统二进制内嵌;
+#   - EMBED_<os>_<arch>=0           → 不内嵌,运行期使用用户本机安装的 ffmpeg
+#                                     (适合 macOS:由 ffbin 探测 brew 等目录);
+#   - 其余情况跳过该平台。
+# 注:显式给了 URL/LOCAL 时总是内嵌(覆盖 EMBED=0)。
+#
 # 产物输出到 dist/,并附带 LICENSE/NOTICE 与 SHA256SUMS。
 #
 # 用法(Git Bash / Linux / macOS):
-#   ./scripts/build.sh                # 构建 BUILD_TARGETS,缺省=windows/amd64 linux/amd64 darwin/arm64
-#   DRY_RUN=1 ./scripts/build.sh      # 只打印计划,不编译
-#   BUILD_TARGETS="windows/amd64 linux/amd64" ./scripts/build.sh
+#   bash scripts/build.sh            # 构建 BUILD_TARGETS,缺省=windows/amd64 linux/amd64 darwin/arm64
+#   DRY_RUN=1 bash scripts/build.sh  # 只打印计划,不编译
+#   BUILD_TARGETS="windows/amd64 linux/amd64" bash scripts/build.sh
 #
 # 说明:darwin/linux 的 Wails 构建依赖各自原生工具链,通常需在对应系统或 CI 矩阵
-# 上运行本脚本;在 Windows 上跨编 *nix 目标一般会失败,脚本会跳过并继续。
+# 上运行本脚本;在 Windows 上跨编 *nix 目标一般会失败,脚本会记录并跳过。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +26,10 @@ cd "$ROOT"
 
 log()  { printf '%s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
+
+# 兼容 bash 3.2(macOS 自带):用 eval 做间接变量读写
+get_var() { eval "printf '%s' \"\${$1:-}\""; }
+is_set()  { eval "[ -n \"\${$1+x}\" ]"; }
 
 # ---- 1. 加载 .env(不覆盖已存在变量) ----
 load_env() {
@@ -37,7 +45,7 @@ load_env() {
       \"*\") val="${val#\"}"; val="${val%\"}" ;;
       \'*\') val="${val#\'}"; val="${val%\'}" ;;
     esac
-    if [ -z "${!key+x}" ]; then export "$key=$val"; fi
+    if ! is_set "$key"; then export "$key=$val"; fi
   done < "$f"
 }
 load_env "$ROOT/.env"
@@ -54,9 +62,6 @@ APP_VERSION="${APP_VERSION:-0.1.0}"
 TARGETS="${BUILD_TARGETS:-windows/amd64 linux/amd64 darwin/arm64}"
 TARGETS="${TARGETS//,/ }"
 DRY_RUN="${DRY_RUN:-0}"
-
-TAGS="embedff"
-if [ -n "${WAILS_TAGS:-}" ]; then TAGS="embedff ${WAILS_TAGS}"; fi
 
 BIN_DIR="$ROOT/internal/ffbin/bin"
 CACHE_DIR="$ROOT/third_party/ffmpeg"
@@ -111,10 +116,9 @@ fetch_archive() {
 # 解析某目标可用的 ffmpeg 来源:成功时 stdout 打印来源(目录或 __system__)
 resolve_ffmpeg() {
   local os="$1" arch="$2"
-  local url_var="FFMPEG_URL_${os}_${arch}"
-  local local_var="FFMPEG_LOCAL_${os}_${arch}"
-  local url="${!url_var:-}"
-  local localdir="${!local_var:-}"
+  local url localdir
+  url="$(get_var "FFMPEG_URL_${os}_${arch}")"
+  localdir="$(get_var "FFMPEG_LOCAL_${os}_${arch}")"
 
   if [ -n "$url" ]; then
     if [ "$DRY_RUN" = "1" ]; then echo "url:$url"; return 0; fi
@@ -149,57 +153,94 @@ stage_binaries() {
   cp "$fp" "$BIN_DIR/ffprobe$exe"
 }
 
+run_wails() {
+  local os="$1" arch="$2" tags="$3" out="$4"
+  if [ -n "$tags" ]; then
+    wails build -clean -platform "$os/$arch" -tags "$tags" \
+      -ldflags "-X main.appVersion=${APP_VERSION}" -o "$out"
+  else
+    wails build -clean -platform "$os/$arch" \
+      -ldflags "-X main.appVersion=${APP_VERSION}" -o "$out"
+  fi
+}
+
+add_built()   { BUILT_LIST="${BUILT_LIST:+$BUILT_LIST }$1";   BUILT_COUNT=$((BUILT_COUNT + 1)); }
+add_skipped() { SKIP_LIST="${SKIP_LIST:+$SKIP_LIST }$1";     SKIP_COUNT=$((SKIP_COUNT + 1)); }
+add_failed()  { FAIL_LIST="${FAIL_LIST:+$FAIL_LIST }$1";     FAIL_COUNT=$((FAIL_COUNT + 1)); }
+
 # ---- 4. 逐平台构建 ----
 mkdir -p "$DIST"
-built=(); skipped=(); failed=()
+BUILT_LIST=""; SKIP_LIST=""; FAIL_LIST=""
+BUILT_COUNT=0; SKIP_COUNT=0; FAIL_COUNT=0
 
 for t in $TARGETS; do
   os="${t%%/*}"; arch="${t##*/}"
   if [ "$os" = "$arch" ] || [ -z "$os" ] || [ -z "$arch" ]; then
-    warn "非法目标 '$t'(应为 os/arch)"; failed+=("$t"); continue
+    warn "非法目标 '$t'(应为 os/arch)"; add_failed "$t"; continue
   fi
   log ""
   log "== 目标 $os/$arch =="
 
-  if ! src="$(resolve_ffmpeg "$os" "$arch")"; then
-    log "  跳过:未配置该平台 ffmpeg 下载地址,且无本地/系统 ffmpeg"
-    skipped+=("$t"); continue
+  url="$(get_var "FFMPEG_URL_${os}_${arch}")"
+  localdir="$(get_var "FFMPEG_LOCAL_${os}_${arch}")"
+
+  # 是否内嵌:显式给了 URL/LOCAL 就内嵌;否则看 EMBED_<os>_<arch>(默认 1)
+  embed=1
+  if [ -z "$url" ] && [ -z "$localdir" ]; then
+    embed="$(get_var "EMBED_${os}_${arch}")"
+    [ -n "$embed" ] || embed=1
   fi
-  log "  ffmpeg 来源: $src"
+
+  target_tags=""
+  if [ "$embed" != "0" ]; then target_tags="embedff"; fi
+  if [ -n "${WAILS_TAGS:-}" ]; then target_tags="${target_tags:+$target_tags }${WAILS_TAGS}"; fi
+
+  src=""
+  if [ "$embed" != "0" ]; then
+    if ! src="$(resolve_ffmpeg "$os" "$arch")"; then
+      log "  跳过:未配置该平台 ffmpeg 下载地址,且无本地/系统 ffmpeg"
+      add_skipped "$t"; continue
+    fi
+    log "  ffmpeg 来源: $src"
+  else
+    log "  不内嵌 ffmpeg(运行期使用用户本机安装的 ffmpeg)"
+  fi
 
   if [ "$DRY_RUN" = "1" ]; then
-    log "  [dry-run] wails build -clean -platform $os/$arch -tags \"$TAGS\" -ldflags \"-X main.appVersion=$APP_VERSION\" -o video-tools-$os-$arch"
-    built+=("$t"); continue
+    tag_disp=""
+    [ -n "$target_tags" ] && tag_disp="-tags \"$target_tags\" "
+    log "  [dry-run] wails build -clean -platform $os/$arch ${tag_disp}-ldflags \"-X main.appVersion=$APP_VERSION\" -o video-tools-$os-$arch"
+    add_built "$t"; continue
   fi
 
-  if ! stage_binaries "$os" "$src"; then
-    warn "  未在来源中找到 ffmpeg/ffprobe,跳过"
-    skipped+=("$t"); continue
+  if [ "$embed" != "0" ]; then
+    if ! stage_binaries "$os" "$src"; then
+      warn "  未在来源中找到 ffmpeg/ffprobe,跳过"
+      add_skipped "$t"; continue
+    fi
   fi
 
-  if wails build -clean -platform "$os/$arch" -tags "$TAGS" \
-       -ldflags "-X main.appVersion=${APP_VERSION}" \
-       -o "video-tools-${os}-${arch}"; then
+  if run_wails "$os" "$arch" "$target_tags" "video-tools-${os}-${arch}"; then
     app="$(ls -1 build/bin/video-tools-${os}-${arch}*.app 2>/dev/null | head -n1 || true)"
     out="$(ls -1 build/bin/video-tools-${os}-${arch}* 2>/dev/null | head -n1 || true)"
     if [ -n "$app" ] && command -v zip >/dev/null 2>&1; then
       base="$(basename "$app")"
       ( cd build/bin && zip -qr "$DIST/${base}.zip" "$base" )
       log "  产出: dist/${base}.zip"
-      built+=("$t")
+      add_built "$t"
     elif [ -n "$out" ] && [ -d "$out" ]; then
       cp -R "$out" "$DIST/"
       log "  产出: dist/$(basename "$out")(目录)"
-      built+=("$t")
+      add_built "$t"
     elif [ -n "$out" ]; then
       cp -f "$out" "$DIST/"
       log "  产出: dist/$(basename "$out")"
-      built+=("$t")
+      add_built "$t"
     else
-      warn "  构建成功但未找到产物"; failed+=("$t")
+      warn "  构建成功但未找到产物"; add_failed "$t"
     fi
   else
-    warn "  构建失败(该平台可能需要在原生系统/CI 构建)"; failed+=("$t")
+    warn "  构建失败(该平台可能需要在原生系统/CI 构建)"; add_failed "$t"
   fi
 done
 
@@ -211,10 +252,9 @@ if [ -f NOTICE ];  then cp -f NOTICE  "$DIST/" 2>/dev/null || true; fi
 
 log ""
 log "===== 汇总 ====="
-log "已构建: ${built[*]:-(无)}"
-log "已跳过: ${skipped[*]:-(无)}"
-log "失败  : ${failed[*]:-(无)}"
+log "已构建: ${BUILT_LIST:-(无)}"
+log "已跳过: ${SKIP_LIST:-(无)}"
+log "失败  : ${FAIL_LIST:-(无)}"
 log "产物目录: dist/"
 
-# 有失败则返回非 0(便于 CI 发现),但以上汇总已打印
-[ ${#failed[@]} -eq 0 ]
+[ "$FAIL_COUNT" -eq 0 ]

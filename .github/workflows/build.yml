@@ -27,14 +27,17 @@ jobs:
             platform: windows/amd64
             artifact: video-tools-windows-amd64
             wails_tags: ""
+            embed: 1
           - os: ubuntu-24.04
             platform: linux/amd64
             artifact: video-tools-linux-amd64
             wails_tags: webkit2_41
+            embed: 1
           - os: macos-14
             platform: darwin/arm64
             artifact: video-tools-darwin-arm64
             wails_tags: ""
+            embed: 0
     env:
       # 若在仓库 Variables 中配置了这些地址,脚本会下载对应的 ffmpeg 内嵌;
       # 否则回退安装运行器自带的 ffmpeg(见 Ensure ffmpeg 步骤)。
@@ -66,12 +69,16 @@ jobs:
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Ensure ffmpeg (fallback when no download URL configured)
+      - name: Ensure ffmpeg (embed targets only)
         shell: bash
         run: |
           set -euo pipefail
+          if [ '${{ matrix.embed }}' = '0' ]; then
+            echo "该目标不内嵌 ffmpeg(EMBED=0),跳过安装(运行期用用户 ffmpeg)"
+            exit 0
+          fi
           key="FFMPEG_URL_$(printf '%s' '${{ matrix.platform }}' | tr '/' '_')"
-          if [ -n "${!key:-}" ]; then
+          if [ -n "$(printenv "$key" || true)" ]; then
             echo "配置了 $key,由构建脚本下载内嵌"
             exit 0
           fi
@@ -85,13 +92,17 @@ jobs:
             Windows) choco install ffmpeg -y --no-progress; echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH" ;;
           esac
 
-      - name: Build (embedff, current platform)
+      - name: Build (current platform)
         shell: bash
         env:
           BUILD_TARGETS: ${{ matrix.platform }}
           WAILS_TAGS: ${{ matrix.wails_tags }}
+          TARGET_EMBED: ${{ matrix.embed }}
           APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
+          set -euo pipefail
+          os="${BUILD_TARGETS%%/*}"; arch="${BUILD_TARGETS##*/}"
+          export "EMBED_${os}_${arch}=${TARGET_EMBED}"
           bash scripts/build.sh
 
       - name: Test
