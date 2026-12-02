@@ -1,0 +1,1026 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import * as api from '../wailsjs/go/main/App.js'
+  import { EventsOn } from '../wailsjs/runtime/runtime.js'
+
+  let env = $state<any>({ ok: false })
+  let rules = $state<any>({ available: false })
+  let jobs = $state<any[]>([])
+  let selectedId = $state<string | null>(null)
+  let frames = $state<Record<string, any>>({})
+  let reports = $state<Record<string, any>>({})
+  let toast = $state('')
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
+  let appVersion = $state('')
+  let updateState = $state<any>(null)
+  let updateBusy = $state(false)
+  let updateProgress = $state<{ done: number; total: number }>({ done: 0, total: 0 })
+  let updateDownloaded = $state(false)
+
+  let settings = $state<any>({
+    bitrateKbps: 4000,
+    crf: 0,
+    preset: 'medium',
+    maxHeight: 0,
+    hdrMode: 'tonemap',
+    encoder: '',
+    outputDir: '',
+    nameTemplate: '{name}_h264.mp4',
+    concurrency: 1,
+  })
+
+  let busy = $derived(jobs.some((j) => j.status === 'running'))
+  let selected = $derived(jobs.find((j) => j.id === selectedId) ?? null)
+  let selPath = $derived(selected ? selected.inputPath : '')
+  let selFrames = $derived(selPath ? frames[selPath] : null)
+  let selReport = $derived(selPath ? reports[selPath] : null)
+  let doneCount = $derived(jobs.filter((j) => j.status === 'done').length)
+  let failCount = $derived(jobs.filter((j) => j.status === 'failed').length)
+  let updatePct = $derived(
+    updateProgress.total > 0
+      ? Math.min(100, Math.round((updateProgress.done / updateProgress.total) * 100))
+      : 0
+  )
+
+  onMount(() => {
+    loadEnv()
+    loadSettings()
+    loadJobs()
+    loadRules()
+    const off1 = EventsOn('job:update', (data: any) => upsert(data))
+    const off2 = EventsOn('batch:done', () => loadJobs())
+    const off3 = EventsOn('update:available', (res: any) => (updateState = res))
+    const off4 = EventsOn('update:progress', (p: any) => (updateProgress = p))
+    api
+      .GetAppVersion()
+      .then((v: string) => (appVersion = v))
+      .catch(() => {})
+    return () => {
+      off1()
+      off2()
+      off3()
+      off4()
+    }
+  })
+
+  function notify(msg: string) {
+    toast = msg
+    if (toastTimer) clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => (toast = ''), 4000)
+  }
+
+  function errText(e: any): string {
+    return e?.message ?? String(e)
+  }
+
+  async function loadEnv() {
+    try {
+      env = await api.GetEnv()
+    } catch (e) {
+      notify('环境检查失败: ' + errText(e))
+    }
+  }
+
+  async function loadSettings() {
+    try {
+      settings = await api.GetSettings()
+    } catch {}
+  }
+
+  async function loadJobs() {
+    try {
+      jobs = (await api.GetJobs()) ?? []
+    } catch {}
+  }
+
+  async function loadRules() {
+    try {
+      rules = await api.RulesStatus()
+    } catch {}
+  }
+
+  function upsert(j: any) {
+    const i = jobs.findIndex((x) => x.id === j.id)
+    if (i >= 0) jobs[i] = j
+    else jobs.push(j)
+  }
+
+  async function addFiles() {
+    try {
+      const paths = await api.PickFiles()
+      if (paths?.length) {
+        await api.AddFiles(paths)
+        await loadJobs()
+      }
+    } catch (e) {
+      notify('添加失败: ' + errText(e))
+    }
+  }
+
+  async function addFolder() {
+    try {
+      const paths = await api.PickFolder()
+      if (paths?.length) {
+        await api.AddFiles(paths)
+        await loadJobs()
+      }
+    } catch (e) {
+      notify('添加失败: ' + errText(e))
+    }
+  }
+
+  function normalize() {
+    settings.bitrateKbps = Number(settings.bitrateKbps) || 0
+    settings.crf = Number(settings.crf) || 0
+    settings.maxHeight = Number(settings.maxHeight) || 0
+    settings.concurrency = Number(settings.concurrency) || 1
+  }
+
+  async function start() {
+    normalize()
+    try {
+      settings = await api.SaveSettings(settings)
+      await api.Start(settings)
+      notify('已开始转码')
+    } catch (e) {
+      notify('启动失败: ' + errText(e))
+    }
+  }
+
+  async function cancelAll() {
+    try {
+      await api.CancelAll()
+    } catch {}
+  }
+
+  async function cancelJob(id: string) {
+    try {
+      await api.CancelJob(id)
+    } catch {}
+  }
+
+  async function removeJob(id: string) {
+    try {
+      await api.RemoveJob(id)
+      jobs = jobs.filter((j) => j.id !== id)
+      if (selectedId === id) selectedId = null
+    } catch {}
+  }
+
+  async function pickOutput() {
+    try {
+      const dir = await api.PickOutputDir()
+      if (dir) settings.outputDir = dir
+    } catch {}
+  }
+
+  async function detect(job: any) {
+    selectedId = job.id
+    try {
+      const rep = await api.DetectFrames(job.inputPath)
+      frames[job.inputPath] = rep
+    } catch (e) {
+      notify('检测帧失败: ' + errText(e))
+    }
+  }
+
+  async function validateOne(job: any) {
+    selectedId = job.id
+    try {
+      const res = await api.Validate([job.inputPath])
+      applyValidate(res)
+    } catch (e) {
+      notify('校验失败: ' + errText(e))
+    }
+  }
+
+  async function validateAll() {
+    if (jobs.length === 0) return
+    try {
+      const res = await api.Validate(jobs.map((j) => j.inputPath))
+      applyValidate(res)
+      notify('校验完成')
+    } catch (e) {
+      notify('校验失败: ' + errText(e))
+    }
+  }
+
+  function applyValidate(res: any[]) {
+    for (const v of res ?? []) {
+      reports[v.path] = v.report ?? { error: v.error }
+    }
+  }
+
+  async function loadMock() {
+    try {
+      await api.LoadMockRules()
+      await loadRules()
+      notify('已载入示例规则')
+    } catch (e) {
+      notify('载入失败: ' + errText(e))
+    }
+  }
+
+  async function checkUpdate() {
+    updateBusy = true
+    try {
+      const res = await api.CheckUpdate()
+      updateState = res
+      if (!res.hasUpdate) notify('已是最新版本 v' + res.current)
+    } catch (e) {
+      notify('检查更新失败: ' + errText(e))
+    } finally {
+      updateBusy = false
+    }
+  }
+
+  async function downloadUpdate() {
+    updateBusy = true
+    updateDownloaded = false
+    updateProgress = { done: 0, total: updateState?.size || 0 }
+    try {
+      await api.DownloadUpdate()
+      updateDownloaded = true
+      notify('更新已下载，请选择安装方式')
+    } catch (e) {
+      notify('下载更新失败: ' + errText(e))
+    } finally {
+      updateBusy = false
+    }
+  }
+
+  async function applyUpdate(relaunch: boolean) {
+    try {
+      updateBusy = true
+      await api.ApplyUpdate(relaunch)
+      notify(relaunch ? '正在重启…' : '已安装，下次启动生效')
+    } catch (e) {
+      notify('安装失败: ' + errText(e))
+      updateBusy = false
+    }
+  }
+
+  function fmtSize(n: number): string {
+    if (!n) return ''
+    const units = ['B', 'KB', 'MB', 'GB']
+    let v = n
+    let i = 0
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024
+      i++
+    }
+    return (i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)) + units[i]
+  }
+
+  function openDetail(job: any) {
+    selectedId = job.id
+  }
+
+  function baseName(p: string): string {
+    if (!p) return ''
+    const parts = p.split(/[\\/]/)
+    return parts[parts.length - 1]
+  }
+
+  function sourceLabel(job: any): string {
+    const v = job.info?.video
+    if (!v) return '—'
+    return `${v.codec.toUpperCase()} ${v.width}x${v.height}`
+  }
+
+  function statusText(s: string): string {
+    return (
+      {
+        queued: '排队',
+        running: '转码中',
+        done: '完成',
+        failed: '失败',
+        canceled: '已取消',
+      }[s] ?? s
+    )
+  }
+
+  function statusClass(s: string): string {
+    return (
+      {
+        queued: 'dim',
+        running: 'blue',
+        done: 'green',
+        failed: 'red',
+        canceled: 'amber',
+      }[s] ?? 'dim'
+    )
+  }
+
+  function ruleClass(s: string): string {
+    return { pass: 'green', fail: 'red', warn: 'amber', skip: 'dim' }[s] ?? 'dim'
+  }
+
+  function fmtDuration(sec: number): string {
+    if (!sec) return '—'
+    const t = Math.round(sec)
+    const h = Math.floor(t / 3600)
+    const m = Math.floor((t % 3600) / 60)
+    const s = t % 60
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
+  }
+</script>
+
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="logo">▶</span>
+      <div>
+        <h1>视频转码校验工具</h1>
+        <p class="sub">师说附属 · H.264 单音轨转码 / 检测帧 / 联网校验</p>
+      </div>
+    </div>
+    <div class="env">
+      {#if env.ok}
+        <span class="pill ok">ffmpeg {env.source}</span>
+        {#if env.version}<span class="pill" title={env.version}>{env.version.split(' ')[2] ?? 'ok'}</span>{/if}
+        {#if env.hwEncoders?.length}<span class="pill">硬件: {env.hwEncoders.join(', ')}</span>{/if}
+      {:else}
+        <span class="pill bad">ffmpeg 未就绪</span>
+      {/if}
+      <span class="pill" class:ok={rules.available} class:bad={!rules.available}>
+        规则 {rules.available ? `v${rules.version}(${rules.source})` : '不可用'}
+      </span>
+      {#if !rules.available}
+        <button class="link" onclick={loadMock}>载入示例规则</button>
+      {/if}
+      <span class="pill">v{appVersion}</span>
+      <button class="link" onclick={checkUpdate} disabled={updateBusy}>检查更新</button>
+    </div>
+  </header>
+
+  {#if !env.ok}
+    <div class="banner bad">
+      未找到 ffmpeg/ffprobe：请将二进制放到程序旁的 bin/ 目录、用 embedff 构建，或安装到 PATH。
+      {#if env.error}<br /><span class="dim">{env.error}</span>{/if}
+    </div>
+  {/if}
+
+  {#if updateState?.hasUpdate}
+    <div class="banner update">
+      <div class="upd-text">
+        发现新版本 <b>v{updateState.latest}</b>(当前 v{updateState.current}){#if updateState.notes}<span class="dim"> · {updateState.notes}</span>{/if}
+      </div>
+      <div class="upd-actions">
+        {#if !updateDownloaded}
+          <button class="btn primary" onclick={downloadUpdate} disabled={updateBusy}>
+            {updateBusy ? `下载中 ${updatePct}%` : `下载更新${updateState.size ? ' (' + fmtSize(updateState.size) + ')' : ''}`}
+          </button>
+        {:else}
+          <button class="btn primary" onclick={() => applyUpdate(true)} disabled={updateBusy}>立即重启安装</button>
+          <button class="btn" onclick={() => applyUpdate(false)} disabled={updateBusy}>退出时安装</button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <div class="toolbar">
+    <div class="left">
+      <button class="btn primary" onclick={addFiles} disabled={!env.ok}>+ 添加文件</button>
+      <button class="btn" onclick={addFolder} disabled={!env.ok}>+ 添加文件夹</button>
+      <button class="btn" onclick={validateAll} disabled={!env.ok || jobs.length === 0}>校验全部</button>
+      {#if jobs.length > 0}
+        <span class="summary">共 {jobs.length} · 完成 {doneCount} · 失败 {failCount}</span>
+      {/if}
+    </div>
+    <div class="right">
+      <button class="btn" onclick={cancelAll} disabled={!busy}>取消全部</button>
+      <button class="btn primary" onclick={start} disabled={!env.ok || jobs.length === 0}>开始转码</button>
+    </div>
+  </div>
+
+  <main>
+    <section class="queue">
+      {#if jobs.length === 0}
+        <div class="empty">添加视频后，可分别「检测帧 / 校验 / 转码」；三者互相独立，离线也能转码。</div>
+      {:else}
+        <div class="table-head">
+          <span class="c-name">文件</span>
+          <span class="c-info">源</span>
+          <span class="c-status">状态</span>
+          <span class="c-progress">进度</span>
+          <span class="c-actions">操作</span>
+        </div>
+        {#each jobs as job (job.id)}
+          <div class="row" class:selected={job.id === selectedId} onclick={() => (selectedId = job.id)}>
+            <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}</div>
+            <div class="c-info">{sourceLabel(job)}</div>
+            <div class="c-status"><span class="tag {statusClass(job.status)}">{statusText(job.status)}</span></div>
+            <div class="c-progress">
+              <div class="bar"><span style="width:{job.progress || 0}%"></span></div>
+              <span class="pct">{(job.progress || 0).toFixed(0)}% {job.speed || ''} {job.eta ? '· 剩 ' + job.eta : ''}</span>
+            </div>
+            <div class="c-actions" onclick={(e) => e.stopPropagation()}>
+              <button class="mini" onclick={() => detect(job)} disabled={!env.ok}>检测帧</button>
+              <button class="mini" onclick={() => validateOne(job)} disabled={!env.ok}>校验</button>
+              <button class="mini" onclick={() => openDetail(job)}>详情</button>
+              {#if job.status === 'running'}
+                <button class="mini danger" onclick={() => cancelJob(job.id)}>取消</button>
+              {:else}
+                <button class="mini" onclick={() => removeJob(job.id)}>移除</button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      {/if}
+    </section>
+
+    <aside class="settings">
+      <h2>转码设置</h2>
+
+      <label class="field">
+        <span>目标码率 (kbps)</span>
+        <input type="number" min="0" step="100" bind:value={settings.bitrateKbps} />
+      </label>
+      <label class="field">
+        <span>CRF 质量 (0 = 用码率)</span>
+        <input type="number" min="0" max="51" step="1" bind:value={settings.crf} />
+      </label>
+      <label class="field">
+        <span>编码速度 (preset)</span>
+        <select bind:value={settings.preset}>
+          <option value="ultrafast">ultrafast</option>
+          <option value="veryfast">veryfast</option>
+          <option value="fast">fast</option>
+          <option value="medium">medium</option>
+          <option value="slow">slow</option>
+          <option value="slower">slower</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>最大高度 (0 = 原始)</span>
+        <input type="number" min="0" step="2" bind:value={settings.maxHeight} />
+      </label>
+      <label class="field">
+        <span>HDR 处理</span>
+        <select bind:value={settings.hdrMode}>
+          <option value="tonemap">转 SDR (tonemap，兼容最好)</option>
+          <option value="keep">保留 10-bit HDR</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>编码器</span>
+        <select bind:value={settings.encoder}>
+          <option value="">自动 (libx264)</option>
+          {#each env.hwEncoders ?? [] as hw}
+            <option value={hw}>{hw} (硬件)</option>
+          {/each}
+        </select>
+      </label>
+      <label class="field">
+        <span>输出目录</span>
+        <div class="row-inline">
+          <input type="text" readonly value={settings.outputDir} placeholder="默认与源文件同目录" />
+          <button class="btn" onclick={pickOutput}>选择</button>
+        </div>
+      </label>
+      <label class="field">
+        <span>命名模板</span>
+        <input type="text" bind:value={settings.nameTemplate} placeholder="{name}_h264.mp4" />
+      </label>
+      <label class="field">
+        <span>并发数</span>
+        <input type="number" min="1" max="4" step="1" bind:value={settings.concurrency} />
+      </label>
+    </aside>
+  </main>
+
+  {#if selected}
+    <div class="modal-back" onclick={() => (selectedId = null)}>
+      <div class="modal" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2 title={selected.inputPath}>{baseName(selected.inputPath)}</h2>
+          <button class="btn" onclick={() => (selectedId = null)}>关闭</button>
+        </div>
+        <div class="modal-body">
+          <section>
+            <h3>媒体信息</h3>
+            {#if selected.info}
+              <div class="kv">
+                <span>时长</span><b>{fmtDuration(selected.info.duration)}</b>
+                {#if selected.info.video}
+                  <span>视频</span><b>{selected.info.video.codec.toUpperCase()} {selected.info.video.width}x{selected.info.video.height} · {selected.info.video.bitDepth}bit{selected.info.video.isHdr ? ' · HDR' : ''}{selected.info.video.isDolbyVision ? ' · DV' : ''}</b>
+                {/if}
+                <span>音轨</span><b>{selected.info.audios?.length ?? 0} 条</b>
+                {#each selected.info.audios ?? [] as a}
+                  <span class="dim">↳</span><b class="dim">#{a.index} {a.codec} {a.channels}ch {a.channelLayout}{a.default ? ' (默认)' : ''}</b>
+                {/each}
+              </div>
+              <p class="hint">转码将只保留一条最正常的音轨，其余全部丢弃。</p>
+            {:else}
+              <p class="dim">点「检测帧」或开始转码后显示。</p>
+            {/if}
+          </section>
+
+          <section>
+            <h3>帧检测</h3>
+            {#if selFrames}
+              <div class="kv">
+                <span>帧数</span><b>{selFrames.nbFrames}{selFrames.estimated ? ' (估算)' : ''}</b>
+                <span>帧率</span><b>{selFrames.fps?.toFixed(2)} fps{selFrames.isVfr ? ' · VFR' : ' · CFR'}</b>
+                <span>关键帧</span><b>{selFrames.keyframeCount} 个{#if selFrames.keyframes?.length} · 首帧 @{selFrames.keyframes[0]}s{/if}</b>
+              </div>
+            {:else}
+              <p class="dim">点行内「检测帧」获取。</p>
+            {/if}
+          </section>
+
+          <section>
+            <h3>校验</h3>
+            {#if selReport?.error}
+              <p class="bad-text">{selReport.error}</p>
+            {:else if selReport}
+              <div class="verdict" class:pass={selReport.passed} class:fail={!selReport.passed}>
+                {selReport.passed ? '通过' : '未通过'} · 错误 {selReport.errorCount} · 警告 {selReport.warnCount} · 规则 v{selReport.version}
+              </div>
+              <ul class="rules">
+                {#each selReport.results ?? [] as r}
+                  <li>
+                    <span class="tag {ruleClass(r.status)}">{r.status}</span>
+                    <span class="rmsg">{r.message}</span>
+                  </li>
+                {/each}
+              </ul>
+            {:else}
+              <p class="dim">点行内「校验」获取（需规则：联网或载入示例）。</p>
+            {/if}
+          </section>
+
+          {#if selected.outputPath}
+            <section>
+              <h3>输出</h3>
+              <p class="dim break">{selected.outputPath}</p>
+              <button class="btn" onclick={() => api.RevealInExplorer(selected.outputPath)}>在文件夹中显示</button>
+            </section>
+          {/if}
+
+          {#if selected.err}
+            <section>
+              <h3>错误</h3>
+              <pre>{selected.err}</pre>
+            </section>
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if toast}<div class="toast">{toast}</div>{/if}
+</div>
+
+<style>
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg);
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, var(--accent), #7c3aed);
+    color: #fff;
+    font-size: 16px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .sub {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .env {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .pill.ok {
+    color: var(--green);
+    border-color: rgba(34, 197, 94, 0.35);
+  }
+  .pill.bad {
+    color: var(--red);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+  .link {
+    background: none;
+    border: none;
+    color: var(--accent);
+    font-size: 12px;
+    text-decoration: underline;
+    padding: 0;
+  }
+
+  .banner {
+    padding: 10px 18px;
+    font-size: 13px;
+    background: rgba(239, 68, 68, 0.12);
+    border-bottom: 1px solid rgba(239, 68, 68, 0.3);
+    color: #fecaca;
+  }
+  .banner.update {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: rgba(59, 130, 246, 0.12);
+    border-bottom-color: rgba(59, 130, 246, 0.35);
+    color: #bfdbfe;
+  }
+  .upd-text {
+    line-height: 1.5;
+  }
+  .upd-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 18px;
+    gap: 12px;
+  }
+  .toolbar .left,
+  .toolbar .right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .summary {
+    color: var(--text-dim);
+    font-size: 12px;
+    margin-left: 6px;
+  }
+
+  .btn {
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-size: 13px;
+    transition: 0.15s;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: #3a4a5c;
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn.primary {
+    background: var(--accent-2);
+    border-color: var(--accent-2);
+    color: #fff;
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent);
+  }
+
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    gap: 14px;
+    padding: 0 18px 18px;
+    min-height: 0;
+  }
+
+  .queue {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: auto;
+    min-height: 0;
+  }
+  .empty {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    color: var(--text-dim);
+    padding: 40px;
+    text-align: center;
+    line-height: 1.7;
+  }
+
+  .table-head,
+  .row {
+    display: grid;
+    grid-template-columns: minmax(160px, 2fr) 1.3fr 90px 1.6fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+  .table-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-elev);
+    color: var(--text-dim);
+    font-size: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .row {
+    border-bottom: 1px solid rgba(42, 53, 67, 0.6);
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .row:hover {
+    background: var(--bg-hover);
+  }
+  .row.selected {
+    background: rgba(59, 130, 246, 0.12);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .c-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .c-info {
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .c-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .bar {
+    height: 6px;
+    border-radius: 4px;
+    background: var(--bg-elev);
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), #22c55e);
+    transition: width 0.3s;
+  }
+  .pct {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .c-actions {
+    display: flex;
+    gap: 5px;
+    justify-content: flex-end;
+  }
+  .mini {
+    padding: 4px 8px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text-dim);
+  }
+  .mini:hover:not(:disabled) {
+    color: var(--text);
+    border-color: #3a4a5c;
+  }
+  .mini:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .mini.danger {
+    color: var(--red);
+  }
+
+  .tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid transparent;
+  }
+  .tag.dim {
+    color: var(--text-dim);
+    border-color: var(--border);
+  }
+  .tag.blue {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.15);
+  }
+  .tag.green {
+    color: #86efac;
+    background: rgba(34, 197, 94, 0.15);
+  }
+  .tag.red {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.15);
+  }
+  .tag.amber {
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.15);
+  }
+
+  .settings {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    overflow: auto;
+    min-height: 0;
+  }
+  .settings h2 {
+    margin: 0 0 12px;
+    font-size: 14px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .field input,
+  .field select {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .field input:focus,
+  .field select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .row-inline {
+    display: flex;
+    gap: 6px;
+  }
+  .row-inline input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .modal-back {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: grid;
+    place-items: center;
+    z-index: 20;
+    padding: 30px;
+  }
+  .modal {
+    width: min(760px, 100%);
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .modal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-head h2 {
+    margin: 0;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .modal-body {
+    padding: 16px;
+    overflow: auto;
+  }
+  .modal-body section {
+    margin-bottom: 20px;
+  }
+  .modal-body h3 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 64px 1fr;
+    gap: 6px 12px;
+    font-size: 13px;
+  }
+  .kv span {
+    color: var(--text-dim);
+  }
+  .hint {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .dim {
+    color: var(--text-dim);
+  }
+  .break {
+    word-break: break-all;
+  }
+  .bad-text {
+    color: var(--red);
+  }
+  .verdict {
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    margin-bottom: 10px;
+  }
+  .verdict.pass {
+    background: rgba(34, 197, 94, 0.12);
+    color: #86efac;
+  }
+  .verdict.fail {
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+  }
+  .rules {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rules li {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    font-size: 13px;
+  }
+  .rmsg {
+    color: var(--text);
+    line-height: 1.5;
+  }
+  pre {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    overflow: auto;
+    font-size: 12px;
+    color: #fca5a5;
+    white-space: pre-wrap;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+    z-index: 30;
+  }
+</style>
