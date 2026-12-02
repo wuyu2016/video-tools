@@ -8,6 +8,10 @@
   let jobs = $state<any[]>([])
   let selectedId = $state<string | null>(null)
   let frames = $state<Record<string, any>>({})
+  let frameBusy = $state<Record<string, boolean>>({})
+  let frameErr = $state<Record<string, string>>({})
+  let infos = $state<Record<string, any>>({})
+  let frameProgress = $state<Record<string, { pct: number; stage: string }>>({})
   let reports = $state<Record<string, any>>({})
   let toast = $state('')
   let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -40,6 +44,7 @@
   let busy = $derived(jobs.some((j) => j.status === 'running'))
   let selected = $derived(jobs.find((j) => j.id === selectedId) ?? null)
   let selPath = $derived(selected ? selected.inputPath : '')
+  let selInfo = $derived(selPath ? (infos[selPath] ?? selected?.info ?? null) : null)
   let selFrames = $derived(selPath ? frames[selPath] : null)
   let selReport = $derived(selPath ? reports[selPath] : null)
   let doneCount = $derived(jobs.filter((j) => j.status === 'done').length)
@@ -59,6 +64,9 @@
     const off2 = EventsOn('batch:done', () => loadJobs())
     const off3 = EventsOn('update:available', (res: any) => (updateState = res))
     const off4 = EventsOn('update:progress', (p: any) => (updateProgress = p))
+    const off5 = EventsOn('frame:progress', (p: any) => {
+      if (p?.path) frameProgress[p.path] = { pct: p.pct ?? 0, stage: p.stage ?? '检测中' }
+    })
     api
       .GetAppVersion()
       .then((v: string) => (appVersion = v))
@@ -69,6 +77,7 @@
       off2()
       off3()
       off4()
+      off5()
       OnFileDropOff()
     }
   })
@@ -209,11 +218,19 @@
 
   async function detect(job: any) {
     selectedId = job.id
+    const p = job.inputPath
+    if (!p || frameBusy[p]) return
+    frameBusy[p] = true
+    delete frameErr[p]
     try {
-      const rep = await api.DetectFrames(job.inputPath)
-      frames[job.inputPath] = rep
+      const res = await api.DetectFrames(p)
+      frames[p] = res?.frame
+      if (res?.info) infos[p] = res.info
     } catch (e) {
-      notify('检测帧失败: ' + errText(e))
+      frameErr[p] = errText(e)
+      notify('检测帧失败: ' + frameErr[p])
+    } finally {
+      frameBusy[p] = false
     }
   }
 
@@ -307,6 +324,7 @@
 
   function openDetail(job: any) {
     selectedId = job.id
+    if (!frames[job.inputPath] && !frameBusy[job.inputPath]) detect(job)
   }
 
   function baseName(p: string): string {
@@ -346,7 +364,37 @@
   }
 
   function ruleClass(s: string): string {
-    return { pass: 'green', fail: 'red', warn: 'amber', skip: 'dim' }[s] ?? 'dim'
+    return { pass: 'green', fail: 'red', warn: 'amber', info: 'blue', skip: 'dim' }[s] ?? 'dim'
+  }
+
+  function ruleStatusText(s: string): string {
+    return ({ pass: '通过', fail: '未通过', warn: '警告', info: '说明', skip: '跳过' } as Record<string, string>)[s] ?? s
+  }
+
+  const SPEC_LABELS: Record<string, string> = {
+    spec_duration: '时长',
+    spec_resolution: '分辨率',
+    spec_bitrate: '码率',
+    spec_fps: '帧率',
+  }
+
+  const RULE_LABELS: Record<string, string> = {
+    duration_range: '时长',
+    resolution_min: '分辨率',
+    resolution_max: '分辨率',
+    codec_in: '编码',
+    audio_track_count: '音轨',
+    audio_channels_max: '声道',
+    fps_range: '帧率',
+    not_vfr: '帧率类型',
+  }
+
+  function specLabel(id: string): string {
+    return SPEC_LABELS[id] ?? id
+  }
+
+  function ruleLabel(r: any): string {
+    return RULE_LABELS[r.type] ?? r.ruleId ?? r.type
   }
 
   function fmtDuration(sec: number): string {
@@ -439,23 +487,6 @@
         <p class="sub">师说附属 · H.264 单音轨转码 / 检测帧 / 联网校验</p>
       </div>
     </div>
-    <div class="env">
-      {#if env.ok}
-        <span class="pill ok">ffmpeg {env.source}</span>
-        {#if env.version}<span class="pill" title={env.version}>{env.version.split(' ')[2] ?? 'ok'}</span>{/if}
-        {#if env.hwEncoders?.length}<span class="pill">硬件: {env.hwEncoders.join(', ')}</span>{/if}
-      {:else}
-        <span class="pill bad">ffmpeg 未就绪</span>
-      {/if}
-      <span class="pill" class:ok={rules.available}>
-        规则 {rules.available ? `v${rules.version}(${rules.source})` : '本地规格校验'}
-      </span>
-      {#if !rules.available}
-        <button class="link" onclick={loadMock}>载入示例规则</button>
-      {/if}
-      <span class="pill">v{appVersion}</span>
-      <button class="link" onclick={checkUpdate} disabled={updateBusy}>检查更新</button>
-    </div>
   </header>
 
   {#if !env.ok}
@@ -512,7 +543,7 @@
           <span class="c-actions">操作</span>
         </div>
         {#each jobs as job (job.id)}
-          <div class="row" class:selected={job.id === selectedId} onclick={() => (selectedId = job.id)}>
+          <div class="row" class:selected={job.id === selectedId} onclick={() => openDetail(job)}>
             <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}{#if job.kind === 'clip'}<span class="kind">剪辑</span>{/if}</div>
             <div class="c-info">{sourceLabel(job)}</div>
             <div class="c-status"><span class="tag {statusClass(job.status)}">{statusText(job.status)}</span></div>
@@ -521,7 +552,6 @@
               <span class="pct">{(job.progress || 0).toFixed(0)}% {job.speed || ''} {job.eta ? '· 剩 ' + job.eta : ''}</span>
             </div>
             <div class="c-actions" onclick={(e) => e.stopPropagation()}>
-              <button class="mini" onclick={() => detect(job)} disabled={!env.ok}>检测帧</button>
               <button class="mini" onclick={() => validateOne(job)} disabled={!env.ok}>校验</button>
               <button class="mini" onclick={() => openClip(job)} disabled={!env.ok}>剪辑</button>
               <button class="mini" onclick={() => openDetail(job)}>详情</button>
@@ -550,13 +580,14 @@
       <label class="field">
         <span>编码速度 (preset)</span>
         <select bind:value={settings.preset}>
-          <option value="ultrafast">ultrafast</option>
-          <option value="veryfast">veryfast</option>
-          <option value="fast">fast</option>
-          <option value="medium">medium</option>
-          <option value="slow">slow</option>
-          <option value="slower">slower</option>
+          <option value="ultrafast">ultrafast — 最快，体积最大</option>
+          <option value="veryfast">veryfast — 很快，体积较大</option>
+          <option value="fast">fast — 较快</option>
+          <option value="medium">medium — 均衡（默认）</option>
+          <option value="slow">slow — 较慢，体积更小</option>
+          <option value="slower">slower — 很慢，体积最小</option>
         </select>
+        <span class="hint">越慢压缩率越高、体积越小，耗时也越长；日常选 medium 即可。</span>
       </label>
       <label class="field">
         <span>最大高度 (0 = 原始)</span>
@@ -596,6 +627,26 @@
     </aside>
   </main>
 
+  <footer class="statusbar">
+    <div class="env">
+      {#if env.ok}
+        <span class="pill ok">ffmpeg {env.source}</span>
+        {#if env.version}<span class="pill" title={env.version}>{env.version.split(' ')[2] ?? 'ok'}</span>{/if}
+        {#if env.hwEncoders?.length}<span class="pill">硬件: {env.hwEncoders.join(', ')}</span>{/if}
+      {:else}
+        <span class="pill bad">ffmpeg 未就绪</span>
+      {/if}
+      <span class="pill" class:ok={rules.available}>
+        规则 {rules.available ? `v${rules.version}(${rules.source})` : '本地规格校验'}
+      </span>
+      {#if !rules.available}
+        <button class="link" onclick={loadMock}>载入示例规则</button>
+      {/if}
+      <span class="pill">v{appVersion}</span>
+    </div>
+    <button class="link" onclick={checkUpdate} disabled={updateBusy}>检查更新</button>
+  </footer>
+
   {#if selected}
     <div class="modal-back" onclick={() => (selectedId = null)}>
       <div class="modal" onclick={(e) => e.stopPropagation()}>
@@ -606,28 +657,39 @@
         <div class="modal-body">
           <section>
             <h3>媒体信息</h3>
-            {#if selected.info}
+            {#if selInfo}
               <div class="kv">
-                <span>时长</span><b>{fmtDuration(selected.info.duration)}</b>
-                {#if selected.info.video}
-                  <span>视频</span><b>{selected.info.video.codec.toUpperCase()} {selected.info.video.width}x{selected.info.video.height} · {selected.info.video.bitDepth}bit{selected.info.video.isHdr ? ' · HDR' : ''}{selected.info.video.isDolbyVision ? ' · DV' : ''}</b>
+                <span>时长</span><b>{fmtDuration(selInfo.duration)}</b>
+                {#if selInfo.video}
+                  <span>视频</span><b>{selInfo.video.codec.toUpperCase()} {selInfo.video.width}x{selInfo.video.height} · {selInfo.video.bitDepth}bit{selInfo.video.isHdr ? ' · HDR' : ''}{selInfo.video.isDolbyVision ? ' · DV' : ''}</b>
                 {/if}
-                <span>音轨</span><b>{selected.info.audios?.length ?? 0} 条</b>
-                {#each selected.info.audios ?? [] as a}
+                <span>音轨</span><b>{selInfo.audios?.length ?? 0} 条</b>
+                {#each selInfo.audios ?? [] as a}
                   <span class="dim">↳</span><b class="dim">#{a.index} {a.codec} {a.channels}ch {a.channelLayout}{a.default ? ' (默认)' : ''}</b>
                 {/each}
               </div>
               <p class="hint">转码将只保留一条最正常的音轨，其余全部丢弃。</p>
+            {:else if frameBusy[selPath]}
+              <p class="dim">正在探测媒体信息…</p>
+            {:else if frameErr[selPath]}
+              <p class="dim">暂未获取到媒体信息。</p>
             {:else}
               <p class="dim">点「检测帧」或开始转码后显示。</p>
             {/if}
           </section>
 
           <section>
-            <h3>帧检测</h3>
+            <div class="sec-head">
+              <h3>帧检测</h3>
+              {#if selected}
+                <button class="mini" onclick={() => detect(selected)} disabled={frameBusy[selPath]}>
+                  {frameBusy[selPath] ? '检测中…' : '重新检测'}
+                </button>
+              {/if}
+            </div>
             {#if selFrames}
               <div class="kv">
-                <span>时长</span><b>{fmtDuration(selFrames.duration || selected.info?.duration || 0)}</b>
+                <span>时长</span><b>{fmtDuration(selFrames.duration || selInfo?.duration || 0)}</b>
                 <span>帧数</span><b>{selFrames.nbFrames}{selFrames.estimated ? '（估算）' : ''}</b>
                 <span>名义帧率</span><b>{selFrames.rFrameRate || '—'} · 平均 {selFrames.avgFrameRate || '—'}</b>
                 <span>计算帧率</span><b>{selFrames.computedFps ? selFrames.computedFps.toFixed(2) + ' fps' : '—'}</b>
@@ -648,8 +710,16 @@
                   {/if}
                 </div>
               {/if}
+            {:else if frameBusy[selPath]}
+              {@const fp = frameProgress[selPath]}
+              <div class="fp">
+                <div class="bar"><span style="width:{fp?.pct ?? 0}%"></span></div>
+                <span class="pct">{fp?.stage || '检测中'} · {Math.round(fp?.pct ?? 0)}%</span>
+              </div>
+            {:else if frameErr[selPath]}
+              <p class="bad-text">检测失败：{frameErr[selPath]}</p>
             {:else}
-              <p class="dim">点行内「检测帧」获取。</p>
+              <p class="dim">打开详情会自动检测帧信息。</p>
             {/if}
           </section>
 
@@ -658,20 +728,39 @@
             {#if selReport?.error}
               <p class="bad-text">{selReport.error}</p>
             {:else if selReport}
+              {@const spec = (selReport.results ?? []).filter((r: any) => r.type === 'spec')}
+              {@const remote = (selReport.results ?? []).filter((r: any) => r.type !== 'spec')}
+              {@const issues = remote.filter((r: any) => r.status !== 'pass')}
               <div class="verdict" class:pass={selReport.passed} class:fail={!selReport.passed}>
-                {selReport.passed ? '通过' : '未通过'} · 错误 {selReport.errorCount} · 警告 {selReport.warnCount} · {selReport.version ? `规则 v${selReport.version}` : '本地规格校验'}
+                {selReport.passed ? '通过' : '未通过'} · 错误 {selReport.errorCount} · 警告 {selReport.warnCount} · {selReport.version ? `远程规则 v${selReport.version}` : '本地规格校验'}
               </div>
               {#if selReport.note}<p class="hint">{selReport.note}</p>{/if}
-              <ul class="rules">
-                {#each selReport.results ?? [] as r}
-                  <li>
-                    <span class="tag {ruleClass(r.status)}">{r.status}</span>
-                    <span class="rmsg">{r.message}</span>
-                  </li>
-                {/each}
-              </ul>
+              {#if spec.length}
+                <div class="spec-grid">
+                  {#each spec as r}
+                    <div class="spec-item" class:bad={r.status === 'fail'}>
+                      <span class="spec-name">{specLabel(r.ruleId)}</span>
+                      <span class="spec-val">{r.message}</span>
+                      <span class="spec-state" class:bad={r.status === 'fail'}>{r.status === 'fail' ? '✗' : '✓'}</span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+              {#if issues.length}
+                <ul class="rules">
+                  {#each issues as r}
+                    <li>
+                      <span class="tag {ruleClass(r.status)}">{ruleStatusText(r.status)}</span>
+                      <span class="rlabel">{ruleLabel(r)}</span>
+                      <span class="rmsg">{r.message}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {:else if remote.length}
+                <p class="hint">远程规则 {remote.length} 项全部通过</p>
+              {/if}
             {:else}
-              <p class="dim">点行内「校验」获取（需规则：联网或载入示例）。</p>
+              <p class="dim">点行内「校验」获取；无网络时执行本地规格校验。</p>
             {/if}
           </section>
 
@@ -750,6 +839,16 @@
     justify-content: space-between;
     padding: 12px 18px;
     border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+  }
+  .statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 18px;
+    border-top: 1px solid var(--border);
     background: var(--bg-panel);
   }
   .brand {
@@ -967,6 +1066,12 @@
     font-size: 11px;
     color: var(--text-dim);
   }
+  .fp {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 360px;
+  }
   .c-actions {
     display: flex;
     gap: 5px;
@@ -1109,6 +1214,15 @@
     color: var(--text-dim);
     font-weight: 600;
   }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .sec-head h3 {
+    margin: 0;
+  }
   .kv {
     display: grid;
     grid-template-columns: 64px 1fr;
@@ -1172,6 +1286,44 @@
   .verdict.fail {
     background: rgba(239, 68, 68, 0.12);
     color: #fca5a5;
+  }
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 10px 0;
+  }
+  .spec-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .spec-item.bad {
+    background: rgba(239, 68, 68, 0.08);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+  .spec-name {
+    color: var(--text-dim);
+    min-width: 40px;
+  }
+  .spec-val {
+    flex: 1;
+    line-height: 1.5;
+  }
+  .spec-state {
+    color: var(--green);
+  }
+  .spec-state.bad {
+    color: var(--red);
+  }
+  .rlabel {
+    color: var(--text-dim);
+    flex-shrink: 0;
   }
   .rules {
     list-style: none;

@@ -15,6 +15,7 @@ const (
 	StatusPass Status = "pass"
 	StatusFail Status = "fail"
 	StatusWarn Status = "warn"
+	StatusInfo Status = "info"
 	StatusSkip Status = "skip"
 )
 
@@ -69,8 +70,14 @@ func Evaluate(info *probe.MediaInfo, fr *framedetect.FrameReport, rs *Ruleset) *
 			res.Message = detail
 		case ok:
 			res.Status = StatusPass
-			res.Message = "通过"
+			res.Message = detail
 		default:
+			// VFR is informational only: describe it without affecting the verdict.
+			if rule.Type == "not_vfr" {
+				res.Status = StatusInfo
+				res.Message = detail + "（仅描述，不计入校验）"
+				break
+			}
 			msg := detail
 			if rule.Message != "" {
 				msg = rule.Message + "(" + detail + ")"

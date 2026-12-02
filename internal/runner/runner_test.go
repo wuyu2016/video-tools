@@ -1,6 +1,10 @@
 package runner
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParseSpeed(t *testing.T) {
 	cases := map[string]float64{
@@ -43,4 +47,18 @@ func TestLimitedBufferKeepsTail(t *testing.T) {
 	if got := b.String(); got != "world" {
 		t.Errorf("limitedBuffer = %q, want world", got)
 	}
+}
+
+func TestRemovePartialDeletesIncompleteOutput(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "lesson_h264.mp4")
+	if err := os.WriteFile(out, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removePartial(out)
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("partial output should be removed, stat err=%v", err)
+	}
+	removePartial("")
+	removePartial(filepath.Join(dir, "missing.mp4"))
 }

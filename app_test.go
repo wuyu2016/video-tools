@@ -207,6 +207,45 @@ func TestClipProducesLongEnoughOutput(t *testing.T) {
 	}
 }
 
+func TestDetectFramesReturnsInfoAndReport(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "frames.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-t", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	view, err := a.DetectFrames(src)
+	if err != nil {
+		t.Fatalf("detect frames: %v", err)
+	}
+	if view.Info == nil || view.Frame == nil {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+	if view.Info.Duration <= 0 {
+		t.Errorf("duration = %v", view.Info.Duration)
+	}
+	if view.Frame.KeyframeCount == 0 {
+		t.Error("expected at least one keyframe")
+	}
+}
+
 func TestAddPathsExpandsFolder(t *testing.T) {
 	a := NewApp()
 	a.runner = runner.New(ffbin.Binaries{}, nil)

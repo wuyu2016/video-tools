@@ -47,7 +47,7 @@ func DefaultRuleset() *Ruleset {
 			{ID: "acount", Type: "audio_track_count", Level: "error", MinTracks: 1, MaxTracks: 1, Message: "仅允许一条音轨"},
 			{ID: "achan", Type: "audio_channels_max", Level: "warn", Max: 2, Message: "建议音频为立体声"},
 			{ID: "fps", Type: "fps_range", Level: "warn", Min: 15, Max: 60, Message: "帧率建议 15-60"},
-			{ID: "vfr", Type: "not_vfr", Level: "warn", Message: "建议使用恒定帧率"},
+			{ID: "vfr", Type: "not_vfr", Level: "info", Message: "可变帧率仅作描述"},
 		},
 	}
 }

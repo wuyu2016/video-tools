@@ -98,6 +98,38 @@ export namespace main {
 	        this.hwEncoders = source["hwEncoders"];
 	    }
 	}
+	export class FrameDetectView {
+	    info?: probe.MediaInfo;
+	    frame?: framedetect.FrameReport;
+	
+	    static createFrom(source: any = {}) {
+	        return new FrameDetectView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.info = this.convertValues(source["info"], probe.MediaInfo);
+	        this.frame = this.convertValues(source["frame"], framedetect.FrameReport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class RulesStatusView {
 	    available: boolean;
 	    source: string;

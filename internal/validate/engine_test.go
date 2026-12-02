@@ -65,12 +65,21 @@ func TestUnknownRuleIsSkipped(t *testing.T) {
 	}
 }
 
-func TestVFRWarns(t *testing.T) {
+func TestVFRIsInformational(t *testing.T) {
 	rep := Evaluate(goodInfo(), &framedetect.FrameReport{FPS: 30, IsVFR: true}, DefaultRuleset())
-	if rep.ErrorCount != 0 {
-		t.Errorf("VFR is a warn rule, error count = %d", rep.ErrorCount)
+	if rep.ErrorCount != 0 || rep.WarnCount != 0 {
+		t.Errorf("VFR must not affect counts: errors=%d warns=%d", rep.ErrorCount, rep.WarnCount)
 	}
-	if rep.WarnCount == 0 {
-		t.Error("expected a VFR warning")
+	if !rep.Passed {
+		t.Error("VFR must not fail the report")
+	}
+	var status Status
+	for _, r := range rep.Results {
+		if r.Type == "not_vfr" {
+			status = r.Status
+		}
+	}
+	if status != StatusInfo {
+		t.Errorf("not_vfr status = %s, want info", status)
 	}
 }

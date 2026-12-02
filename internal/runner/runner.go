@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -305,10 +306,12 @@ func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settin
 	<-done
 
 	if parent.Err() != nil || ctx.Err() != nil {
+		removePartial(out)
 		r.setStatus(job.ID, StatusCanceled, "已取消")
 		return
 	}
 	if waitErr != nil {
+		removePartial(out)
 		r.fail(job.ID, "ffmpeg 失败: "+lastLines(stderr.String(), 6))
 		return
 	}
@@ -407,6 +410,18 @@ func (r *Runner) fail(id, msg string) {
 		j.Speed = ""
 		j.ETA = ""
 	})
+}
+
+// removePartial deletes an incomplete output left behind by a canceled or
+// failed ffmpeg run. The source file is never touched.
+func removePartial(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err == nil {
+		return
+	}
+	_ = os.RemoveAll(path)
 }
 
 type limitedBuffer struct {

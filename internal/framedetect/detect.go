@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"edu.shishuo.tech/video-tools/internal/probe"
 	"edu.shishuo.tech/video-tools/internal/proc"
@@ -30,9 +31,17 @@ type FrameReport struct {
 
 const maxKeyframes = 20000
 
+// ProgressFunc receives the scan progress as a 0..1 fraction.
+type ProgressFunc func(fraction float64)
+
 // Detect builds a frame report from already-probed media info. When the container
 // lacks nb_frames, the count is estimated from duration x fps.
 func Detect(ffprobe string, info *probe.MediaInfo) (*FrameReport, error) {
+	return DetectProgress(ffprobe, info, nil)
+}
+
+// DetectProgress is Detect with a progress callback during the keyframe scan.
+func DetectProgress(ffprobe string, info *probe.MediaInfo, progress ProgressFunc) (*FrameReport, error) {
 	rep := &FrameReport{}
 	if info != nil && info.Video != nil {
 		rep.FPS = info.Video.FPS
@@ -52,7 +61,7 @@ func Detect(ffprobe string, info *probe.MediaInfo) (*FrameReport, error) {
 	if info.Duration > 0 && rep.NbFrames > 0 {
 		rep.ComputedFPS = float64(rep.NbFrames) / info.Duration
 	}
-	keyframes, err := keyframeTimes(ffprobe, info.Path)
+	keyframes, err := keyframeTimes(ffprobe, info.Path, info.Duration, progress)
 	if err == nil {
 		rep.Keyframes = keyframes
 		rep.KeyframeCount = len(keyframes)
@@ -68,33 +77,58 @@ func Detect(ffprobe string, info *probe.MediaInfo) (*FrameReport, error) {
 	return rep, nil
 }
 
-func keyframeTimes(ffprobe, path string) ([]float64, error) {
+func keyframeTimes(ffprobe, path string, duration float64, progress ProgressFunc) ([]float64, error) {
 	cmd := exec.Command(ffprobe,
 		"-v", "error",
 		"-select_streams", "v:0",
 		"-skip_frame", "nokey",
 		"-show_entries", "frame=pts_time",
-		"-of", "csv=p=0",
+		"-of", "default=nw=1",
 		path,
 	)
 	proc.HideWindow(cmd)
-	out, err := cmd.Output()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
 	times := make([]float64, 0, 64)
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	lastPct := -1.0
+	var lastEmit time.Time
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		v, ok := strings.CutPrefix(line, "pts_time=")
+		if !ok {
 			continue
 		}
-		if v, err := strconv.ParseFloat(line, 64); err == nil {
-			times = append(times, v)
-			if len(times) >= maxKeyframes {
-				break
+		v = strings.TrimSpace(v)
+		ts, perr := strconv.ParseFloat(v, 64)
+		if perr != nil {
+			continue
+		}
+		times = append(times, ts)
+		if progress != nil && duration > 0 {
+			pct := ts / duration
+			if pct > 1 {
+				pct = 1
+			}
+			if pct-lastPct >= 0.01 && time.Since(lastEmit) >= 200*time.Millisecond {
+				lastPct = pct
+				lastEmit = time.Now()
+				progress(pct)
 			}
 		}
+		if len(times) >= maxKeyframes {
+			break
+		}
 	}
-	return times, nil
+	if err := cmd.Wait(); err != nil {
+		return times, err
+	}
+	return times, sc.Err()
 }

@@ -100,9 +100,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.remote = validate.NewRemote(baseURL, scene)
 	a.hwEncoders = encode.DetectHWEncoders(a.bin.FFmpeg)
-	a.runner = runner.New(a.bin, func(event string, data any) {
-		wruntime.EventsEmit(ctx, event, data)
-	})
+	a.runner = runner.New(a.bin, a.emit)
 
 	if s, ok := loadSettings(); ok {
 		a.settings = s.WithDefaults()
@@ -111,6 +109,15 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.runner.SetSettings(a.settings)
 	a.initUpdater()
+}
+
+// emit forwards a Wails runtime event. The runtime aborts on non-lifecycle
+// contexts, so tests calling startup with context.Background are skipped.
+func (a *App) emit(event string, data any) {
+	if a.ctx == nil || a.ctx == context.Background() {
+		return
+	}
+	wruntime.EventsEmit(a.ctx, event, data)
 }
 
 func (a *App) initUpdater() {
@@ -129,8 +136,8 @@ func (a *App) initUpdater() {
 		ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
 		defer cancel()
 		res, err := up.Check(ctx)
-		if err == nil && res.HasUpdate && a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "update:available", res)
+		if err == nil && res.HasUpdate {
+			a.emit("update:available", res)
 		}
 	}()
 }
@@ -369,23 +376,48 @@ func (a *App) Probe(path string) (*probe.MediaInfo, error) {
 	return info, nil
 }
 
-// DetectFrames probes and reports frame count/fps/VFR/keyframes.
-func (a *App) DetectFrames(path string) (*framedetect.FrameReport, error) {
+// FrameDetectView bundles media info with the frame report for the detail modal.
+type FrameDetectView struct {
+	Info  *probe.MediaInfo         `json:"info"`
+	Frame *framedetect.FrameReport `json:"frame"`
+}
+
+// DetectFrames probes the file and reports frame count/fps/VFR/keyframes. It
+// emits "frame:progress" events so the UI can show a percentage.
+func (a *App) DetectFrames(path string) (*FrameDetectView, error) {
 	if a.binErr != nil {
 		return nil, a.binErr
 	}
+	a.emitFrameProgress(path, 2, "探测媒体信息")
 	info, err := a.Probe(path)
 	if err != nil {
 		return nil, err
 	}
-	rep, err := framedetect.Detect(a.bin.FFprobe, info)
+	rep, err := framedetect.DetectProgress(a.bin.FFprobe, info, func(frac float64) {
+		a.emitFrameProgress(path, 10+frac*90, "扫描关键帧")
+	})
 	if err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
 	a.frames[path] = rep
 	a.mu.Unlock()
-	return rep, nil
+	a.emitFrameProgress(path, 100, "完成")
+	return &FrameDetectView{Info: info, Frame: rep}, nil
+}
+
+func (a *App) emitFrameProgress(path string, pct float64, stage string) {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	a.emit("frame:progress", map[string]any{
+		"path":  path,
+		"pct":   pct,
+		"stage": stage,
+	})
 }
 
 // ---- validation (independent of transcode) ----
@@ -513,9 +545,7 @@ func (a *App) DownloadUpdate() error {
 			return
 		}
 		last = now
-		if a.ctx != nil {
-			wruntime.EventsEmit(a.ctx, "update:progress", map[string]int64{"done": done, "total": total})
-		}
+		a.emit("update:progress", map[string]int64{"done": done, "total": total})
 	})
 }
 
