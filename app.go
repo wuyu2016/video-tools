@@ -382,19 +382,41 @@ type FrameDetectView struct {
 	Frame *framedetect.FrameReport `json:"frame"`
 }
 
-// DetectFrames probes the file and reports frame count/fps/VFR/keyframes. It
-// emits "frame:progress" events so the UI can show a percentage.
+// DetectFrames probes the file and returns metadata only; keyframes are
+// scanned separately via ScanKeyframes.
 func (a *App) DetectFrames(path string) (*FrameDetectView, error) {
 	if a.binErr != nil {
 		return nil, a.binErr
 	}
-	a.emitFrameProgress(path, 2, "探测媒体信息")
 	info, err := a.Probe(path)
 	if err != nil {
 		return nil, err
 	}
+	rep := framedetect.Describe(info)
+	a.mu.Lock()
+	a.frames[path] = rep
+	a.mu.Unlock()
+	return &FrameDetectView{Info: info, Frame: rep}, nil
+}
+
+// ScanKeyframes scans keyframes for a probed file, emitting frame:progress.
+func (a *App) ScanKeyframes(path string) (*framedetect.FrameReport, error) {
+	if a.binErr != nil {
+		return nil, a.binErr
+	}
+	a.mu.Lock()
+	info := a.infos[path]
+	a.mu.Unlock()
+	if info == nil {
+		var err error
+		info, err = a.Probe(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	a.emitFrameProgress(path, 2, "扫描关键帧")
 	rep, err := framedetect.DetectProgress(a.bin.FFprobe, info, func(frac float64) {
-		a.emitFrameProgress(path, 10+frac*90, "扫描关键帧")
+		a.emitFrameProgress(path, 2+frac*98, "扫描关键帧")
 	})
 	if err != nil {
 		return nil, err
@@ -403,7 +425,7 @@ func (a *App) DetectFrames(path string) (*FrameDetectView, error) {
 	a.frames[path] = rep
 	a.mu.Unlock()
 	a.emitFrameProgress(path, 100, "完成")
-	return &FrameDetectView{Info: info, Frame: rep}, nil
+	return rep, nil
 }
 
 func (a *App) emitFrameProgress(path string, pct float64, stage string) {

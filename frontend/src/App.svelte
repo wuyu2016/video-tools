@@ -9,6 +9,8 @@
   let selectedId = $state<string | null>(null)
   let frames = $state<Record<string, any>>({})
   let frameBusy = $state<Record<string, boolean>>({})
+  let scanBusy = $state<Record<string, boolean>>({})
+  let kfScanned = $state<Record<string, boolean>>({})
   let frameErr = $state<Record<string, string>>({})
   let infos = $state<Record<string, any>>({})
   let frameProgress = $state<Record<string, { pct: number; stage: string }>>({})
@@ -231,6 +233,22 @@
       notify('检测帧失败: ' + frameErr[p])
     } finally {
       frameBusy[p] = false
+    }
+  }
+
+  async function scanKeyframes(job: any) {
+    const p = job.inputPath
+    if (!p || scanBusy[p]) return
+    scanBusy[p] = true
+    delete frameErr[p]
+    try {
+      frames[p] = await api.ScanKeyframes(p)
+      kfScanned[p] = true
+    } catch (e) {
+      frameErr[p] = errText(e)
+      notify('扫描关键帧失败: ' + frameErr[p])
+    } finally {
+      scanBusy[p] = false
     }
   }
 
@@ -533,7 +551,7 @@
   <main>
     <section class="queue">
       {#if jobs.length === 0}
-        <div class="empty">添加或拖拽视频/文件夹后，可分别「检测帧 / 校验 / 剪辑 / 转码」；彼此独立，离线也能转码与规格校验。</div>
+        <div class="empty">添加或拖拽视频/文件夹后，可分别「校验 / 剪辑 / 详情 / 转码」；彼此独立，离线也能转码与规格校验。</div>
       {:else}
         <div class="table-head">
           <span class="c-name">文件</span>
@@ -620,10 +638,15 @@
         <span>命名模板</span>
         <input type="text" bind:value={settings.nameTemplate} placeholder="{name}_h264.mp4" />
       </label>
-      <label class="field">
-        <span>并发数</span>
-        <input type="number" min="1" max="4" step="1" bind:value={settings.concurrency} />
-      </label>
+      <div class="field">
+        <span>并发转码数</span>
+        <div class="seg">
+          {#each [1, 2, 3, 4] as n}
+            <button type="button" class="seg-btn" class:active={settings.concurrency === n} onclick={() => (settings.concurrency = n)}>{n}</button>
+          {/each}
+        </div>
+        <span class="hint">同时转码的文件数。调高能更快跑完一批，但更占 CPU/内存和磁盘读写；软件编码建议 2，硬件编码或 4K 素材建议 1–2，机械硬盘建议 1。</span>
+      </div>
     </aside>
   </main>
 
@@ -674,7 +697,7 @@
             {:else if frameErr[selPath]}
               <p class="dim">暂未获取到媒体信息。</p>
             {:else}
-              <p class="dim">点「检测帧」或开始转码后显示。</p>
+              <p class="dim">打开详情会自动读取。</p>
             {/if}
           </section>
 
@@ -682,21 +705,32 @@
             <div class="sec-head">
               <h3>帧检测</h3>
               {#if selected}
-                <button class="mini" onclick={() => detect(selected)} disabled={frameBusy[selPath]}>
-                  {frameBusy[selPath] ? '检测中…' : '重新检测'}
+                <button class="mini" onclick={() => scanKeyframes(selected)} disabled={!selInfo || scanBusy[selPath] || frameBusy[selPath]}>
+                  {scanBusy[selPath] ? '扫描中…' : kfScanned[selPath] ? '重新扫描' : '扫描关键帧'}
                 </button>
               {/if}
             </div>
-            {#if selFrames}
+            {#if scanBusy[selPath]}
+              {@const fp = frameProgress[selPath]}
+              <div class="fp">
+                <div class="bar"><span style="width:{fp?.pct ?? 0}%"></span></div>
+                <span class="pct">{fp?.stage || '扫描关键帧'} · {Math.round(fp?.pct ?? 0)}%</span>
+              </div>
+            {:else if selFrames}
               <div class="kv">
                 <span>时长</span><b>{fmtDuration(selFrames.duration || selInfo?.duration || 0)}</b>
                 <span>帧数</span><b>{selFrames.nbFrames}{selFrames.estimated ? '（估算）' : ''}</b>
                 <span>名义帧率</span><b>{selFrames.rFrameRate || '—'} · 平均 {selFrames.avgFrameRate || '—'}</b>
                 <span>计算帧率</span><b>{selFrames.computedFps ? selFrames.computedFps.toFixed(2) + ' fps' : '—'}</b>
                 <span>帧率类型</span><b>{selFrames.isVfr ? '可变帧率（VFR）' : '恒定帧率（CFR）'}</b>
-                <span>关键帧</span><b>{selFrames.keyframeCount} 个{#if selFrames.avgKeyframeInterval} · 平均间隔 {selFrames.avgKeyframeInterval.toFixed(2)}s · 最大 {selFrames.maxKeyframeInterval.toFixed(2)}s{/if}</b>
+                {#if kfScanned[selPath]}
+                  <span>关键帧</span><b>{selFrames.keyframeCount} 个{#if selFrames.avgKeyframeInterval} · 平均间隔 {selFrames.avgKeyframeInterval.toFixed(2)}s · 最大 {selFrames.maxKeyframeInterval.toFixed(2)}s{/if}</b>
+                {/if}
               </div>
-              {#if selFrames.keyframes?.length}
+              {#if frameErr[selPath]}
+                <p class="bad-text">关键帧扫描失败：{frameErr[selPath]}</p>
+              {/if}
+              {#if kfScanned[selPath] && selFrames.keyframes?.length}
                 <div class="kf-head">
                   <span class="dim">关键帧时间点（秒）</span>
                   <button class="mini" onclick={copyKeyframes}>复制全部</button>
@@ -709,17 +743,15 @@
                     <span class="kf dim">… 共 {selFrames.keyframes.length} 个</span>
                   {/if}
                 </div>
+              {:else if !kfScanned[selPath]}
+                <p class="dim">仅展示元数据；点「扫描关键帧」后再列时间线。</p>
               {/if}
             {:else if frameBusy[selPath]}
-              {@const fp = frameProgress[selPath]}
-              <div class="fp">
-                <div class="bar"><span style="width:{fp?.pct ?? 0}%"></span></div>
-                <span class="pct">{fp?.stage || '检测中'} · {Math.round(fp?.pct ?? 0)}%</span>
-              </div>
+              <p class="dim">读取元数据…</p>
             {:else if frameErr[selPath]}
-              <p class="bad-text">检测失败：{frameErr[selPath]}</p>
+              <p class="bad-text">读取失败：{frameErr[selPath]}</p>
             {:else}
-              <p class="dim">打开详情会自动检测帧信息。</p>
+              <p class="dim">打开详情会自动读取元数据。</p>
             {/if}
           </section>
 
@@ -1153,11 +1185,52 @@
     background: var(--bg-elev);
     color: var(--text);
     font-size: 13px;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .field input:hover,
+  .field select:hover {
+    border-color: var(--border-hover, #4b5563);
   }
   .field input:focus,
   .field select:focus {
     outline: none;
     border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .field input[type='number']::-webkit-inner-spin-button,
+  .field input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .field input[type='number'] {
+    -moz-appearance: textfield;
+  }
+  .seg {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 3px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+  }
+  .seg-btn {
+    padding: 6px 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .seg-btn:hover {
+    color: var(--text);
+  }
+  .seg-btn.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
   }
   .row-inline {
     display: flex;

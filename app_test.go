@@ -207,7 +207,7 @@ func TestClipProducesLongEnoughOutput(t *testing.T) {
 	}
 }
 
-func TestDetectFramesReturnsInfoAndReport(t *testing.T) {
+func TestDetectFramesMetadataThenScanKeyframes(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not on PATH")
@@ -241,8 +241,16 @@ func TestDetectFramesReturnsInfoAndReport(t *testing.T) {
 	if view.Info.Duration <= 0 {
 		t.Errorf("duration = %v", view.Info.Duration)
 	}
-	if view.Frame.KeyframeCount == 0 {
-		t.Error("expected at least one keyframe")
+	if view.Frame.KeyframeCount != 0 || len(view.Frame.Keyframes) != 0 {
+		t.Errorf("metadata-only report must not scan keyframes: %+v", view.Frame)
+	}
+
+	rep, err := a.ScanKeyframes(src)
+	if err != nil {
+		t.Fatalf("scan keyframes: %v", err)
+	}
+	if rep.KeyframeCount == 0 || len(rep.Keyframes) == 0 {
+		t.Errorf("expected keyframes after scan: %+v", rep)
 	}
 }
 

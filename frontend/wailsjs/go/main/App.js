@@ -90,6 +90,10 @@ export function SaveSettings(arg1) {
   return window['go']['main']['App']['SaveSettings'](arg1);
 }
 
+export function ScanKeyframes(arg1) {
+  return window['go']['main']['App']['ScanKeyframes'](arg1);
+}
+
 export function Start(arg1) {
   return window['go']['main']['App']['Start'](arg1);
 }

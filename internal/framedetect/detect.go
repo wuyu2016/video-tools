@@ -40,10 +40,14 @@ func Detect(ffprobe string, info *probe.MediaInfo) (*FrameReport, error) {
 	return DetectProgress(ffprobe, info, nil)
 }
 
-// DetectProgress is Detect with a progress callback during the keyframe scan.
-func DetectProgress(ffprobe string, info *probe.MediaInfo, progress ProgressFunc) (*FrameReport, error) {
+// Describe builds the metadata-only report (frame count, fps, VFR) without
+// decoding the file.
+func Describe(info *probe.MediaInfo) *FrameReport {
 	rep := &FrameReport{}
-	if info != nil && info.Video != nil {
+	if info == nil {
+		return rep
+	}
+	if info.Video != nil {
 		rep.FPS = info.Video.FPS
 		rep.RFrameRate = info.Video.RFrameRate
 		rep.AvgFrameRate = info.Video.AvgFrameRate
@@ -54,12 +58,18 @@ func DetectProgress(ffprobe string, info *probe.MediaInfo, progress ProgressFunc
 			rep.Estimated = true
 		}
 	}
-	if info == nil {
-		return rep, nil
-	}
 	rep.Duration = info.Duration
 	if info.Duration > 0 && rep.NbFrames > 0 {
 		rep.ComputedFPS = float64(rep.NbFrames) / info.Duration
+	}
+	return rep
+}
+
+// DetectProgress is the full report: metadata plus a keyframe scan.
+func DetectProgress(ffprobe string, info *probe.MediaInfo, progress ProgressFunc) (*FrameReport, error) {
+	rep := Describe(info)
+	if info == nil {
+		return rep, nil
 	}
 	keyframes, err := keyframeTimes(ffprobe, info.Path, info.Duration, progress)
 	if err == nil {
