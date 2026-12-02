@@ -44,6 +44,8 @@ wails build
 
 前端单独构建:`cd frontend && npm install && npm run build`。
 
+**一键多平台构建(读 `.env`)**:`scripts/build.sh` 按 `BUILD_TARGETS`(默认 **windows/amd64 · linux/amd64 · darwin/arm64**)逐平台处理——有 `FFMPEG_URL_<os>_<arch>` 就下载内嵌、有 `FFMPEG_LOCAL_<os>_<arch>` 就用本地目录、主机平台可复用系统 ffmpeg,否则跳过;产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS)。详见 [docs/development.md](docs/development.md)。
+
 ## 内嵌打包(可选,开箱即用)
 
 把**当前平台**的二进制放到 `internal/ffbin/bin/` 后带标签构建:
@@ -148,3 +150,13 @@ go test ./...
 ```
 
 包含纯逻辑单测,以及一个真实 ffmpeg 的端到端冒烟测试(生成双音轨源 → 转码 → 断言输出仅 1 条 h264+立体声;无 ffmpeg 时自动跳过)。
+
+## 许可证
+
+本项目以 **Apache-2.0** 授权,版权归 **师说 (edu.shishuo.tech)**。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+
+> 说明:随包分发/内嵌的 **ffmpeg 不受本项目 Apache-2.0 覆盖**,按其自身许可证分发(启用 `libx264` 时为 GPL);详见 [docs/compliance.md](docs/compliance.md)。
+
+## CI
+
+[.github/workflows/build.yml](.github/workflows/build.yml) 提供三平台构建矩阵(Windows / Linux / Apple Silicon),打 `v*` 标签自动发布 Release 与 `SHA256SUMS`;内嵌 ffmpeg 通过仓库 Variables `FFMPEG_URL_*` 配置,未配置则回退运行器自带 ffmpeg。

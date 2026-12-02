@@ -1,0 +1,19 @@
+video-tools
+Copyright 2026 师说 (edu.shishuo.tech)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+Third-party components
+----------------------
+This product uses or bundles third-party software. Major components:
+
+- Wails v2 — MIT License — https://wails.io
+- Svelte, Vite, TypeScript — MIT License
+- FFmpeg — LGPL-2.1-or-later, or GPL-2.0-or-later when built with --enable-gpl
+  (e.g. libx264). FFmpeg is invoked as a separate program; it is not linked into
+  this application. See docs/compliance.md for distribution obligations.
+- zimg / zscale — see upstream LICENSE.
+
+The bundled or sidecar FFmpeg build is distributed under its own license and is
+NOT covered by this project's Apache-2.0 license.

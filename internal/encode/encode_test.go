@@ -82,7 +82,7 @@ func TestBuildArgsCopySafeAudio(t *testing.T) {
 
 func TestBuildArgsDownmixSurroundOnly(t *testing.T) {
 	info := &probe.MediaInfo{
-		Path: "in.mp4",
+		Path:  "in.mp4",
 		Video: &probe.VideoStream{Index: 0, Codec: "h264", Width: 1280, Height: 720},
 		Audios: []probe.AudioStream{
 			{Index: 1, Codec: "eac3", Channels: 6, ChannelLayout: "5.1"},

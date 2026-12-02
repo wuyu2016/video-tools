@@ -1,3 +1,6 @@
+// Copyright 2026 师说 (edu.shishuo.tech)
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (

@@ -4,3 +4,13 @@ frontend/dist
 *.exe
 /video-tools
 .env
+
+# 构建产物 / 缓存
+/dist/
+/third_party/
+
+# 内嵌 ffmpeg 暂存(脚本构建时会临时放入,恢复后应无残留)
+internal/ffbin/bin/ffmpeg
+internal/ffbin/bin/ffmpeg.exe
+internal/ffbin/bin/ffprobe
+internal/ffbin/bin/ffprobe.exe

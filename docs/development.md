@@ -110,6 +110,19 @@ wails build -tags embedff
 wails build -ldflags "-X main.appVersion=1.3.0"
 ```
 
+**多平台一键构建(读 `.env`)**
+
+```bash
+bash scripts/build.sh              # 按 BUILD_TARGETS;缺省=windows/amd64 linux/amd64 darwin/arm64
+DRY_RUN=1 bash scripts/build.sh    # 只打印计划,不编译
+```
+
+相关 `.env` 键:`APP_VERSION`、`BUILD_TARGETS`、`FFMPEG_URL_<os>_<arch>`(下载内嵌)、`FFMPEG_LOCAL_<os>_<arch>`(本地目录)。逐个目标:有下载地址/本地目录/主机系统 ffmpeg 才构建,否则跳过;产物在 `dist/`(含 LICENSE/NOTICE/SHA256SUMS)。构建前后会备份并恢复 `internal/ffbin/bin/`,避免污染仓库。
+
+> darwin/linux 的 Wails 构建依赖各自原生工具链,通常需在对应系统或 CI 矩阵上运行;在 Windows 上跨编 *nix 目标一般会失败,脚本会记录并跳过。
+
+**CI 构建矩阵**:[`.github/workflows/build.yml`](../.github/workflows/build.yml) 在 `windows-latest` / `ubuntu-24.04` / `macos-14` 上分别构建 `windows/amd64`、`linux/amd64`、`darwin/arm64`,产物上传为 artifact;打 `v*` 标签时自动创建 GitHub Release。仓库 **Variables** 可配置 `FFMPEG_URL_WINDOWS_AMD64` / `FFMPEG_URL_LINUX_AMD64` / `FFMPEG_URL_DARWIN_ARM64` 指定内嵌 ffmpeg(未配置则回退安装运行器自带 ffmpeg)。Linux 用 WebKitGTK 4.1,工作流已通过 `WAILS_TAGS=webkit2_41` 传入。
+
 **国内网络**:Go 用 `GOPROXY=https://goproxy.cn,direct`;npm 用 `npm_config_registry=https://registry.npmmirror.com`。
 
 > 前端 `vite` 固定在 `^7`:`@sveltejs/vite-plugin-svelte@6` 的 peer 要求为 vite 6/7,vite 8 会安装失败。

@@ -1,0 +1,137 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows/amd64
+            artifact: video-tools-windows-amd64
+            wails_tags: ""
+          - os: ubuntu-24.04
+            platform: linux/amd64
+            artifact: video-tools-linux-amd64
+            wails_tags: webkit2_41
+          - os: macos-14
+            platform: darwin/arm64
+            artifact: video-tools-darwin-arm64
+            wails_tags: ""
+    env:
+      # 若在仓库 Variables 中配置了这些地址,脚本会下载对应的 ffmpeg 内嵌;
+      # 否则回退安装运行器自带的 ffmpeg(见 Ensure ffmpeg 步骤)。
+      FFMPEG_URL_windows_amd64: ${{ vars.FFMPEG_URL_WINDOWS_AMD64 }}
+      FFMPEG_URL_linux_amd64: ${{ vars.FFMPEG_URL_LINUX_AMD64 }}
+      FFMPEG_URL_darwin_arm64: ${{ vars.FFMPEG_URL_DARWIN_ARM64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Linux build deps (GTK/WebKitGTK 4.1)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Ensure ffmpeg (fallback when no download URL configured)
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="FFMPEG_URL_$(printf '%s' '${{ matrix.platform }}' | tr '/' '_')"
+          if [ -n "${!key:-}" ]; then
+            echo "配置了 $key,由构建脚本下载内嵌"
+            exit 0
+          fi
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "运行器已有 ffmpeg"
+            exit 0
+          fi
+          case '${{ runner.os }}' in
+            Linux)   sudo apt-get install -y ffmpeg ;;
+            macOS)   brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress; echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH" ;;
+          esac
+
+      - name: Build (embedff, current platform)
+        shell: bash
+        env:
+          BUILD_TARGETS: ${{ matrix.platform }}
+          WAILS_TAGS: ${{ matrix.wails_tags }}
+          APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          bash scripts/build.sh
+
+      - name: Test
+        shell: bash
+        run: |
+          # frontend/dist 此时已由 wails build 生成,便于 main 包 embed 编译
+          go test ./...
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts & checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find artifacts -type f -name 'video-tools-*' -exec cp -f {} release/ \;
+          lic="$(find artifacts -type f -name LICENSE | head -n1 || true)"
+          not="$(find artifacts -type f -name NOTICE  | head -n1 || true)"
+          [ -n "$lic" ] && cp -f "$lic" release/ || true
+          [ -n "$not" ] && cp -f "$not" release/ || true
+          ( cd release && sha256sum video-tools-* > SHA256SUMS )
+          ls -l release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
