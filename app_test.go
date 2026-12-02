@@ -4,7 +4,13 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"edu.shishuo.tech/video-tools/internal/encode"
+	"edu.shishuo.tech/video-tools/internal/probe"
+	"edu.shishuo.tech/video-tools/internal/runner"
 )
 
 func TestStartupResolvesEnv(t *testing.T) {
@@ -91,5 +97,98 @@ func TestUpdateConfigDefaults(t *testing.T) {
 	cfg = (&App{}).updateConfig()
 	if cfg.Source != "manifest" || cfg.GitHubRepo != "env/repo" {
 		t.Fatalf("env should override baked defaults: %+v", cfg)
+	}
+}
+
+func TestClipValidation(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "short.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-t", "10",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	if _, err := a.Clip(src, "00:00:00", "00:00:05"); err == nil || !strings.Contains(err.Error(), "5 分钟") {
+		t.Fatalf("short window should be rejected, got %v", err)
+	}
+	if _, err := a.Clip(src, "00:00:00", "00:10:00"); err == nil || !strings.Contains(err.Error(), "超出") {
+		t.Fatalf("window beyond media duration should be rejected, got %v", err)
+	}
+}
+
+func TestClipProducesLongEnoughOutput(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+	a.runner = runner.New(a.bin, nil)
+	a.runner.SetSettings(encode.Settings{CRF: 35, Preset: "ultrafast", Concurrency: 1}.WithDefaults())
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "long.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-t", "310",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	job, err := a.Clip(src, "00:00:00", "00:05:10")
+	if err != nil {
+		t.Fatalf("start clip: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		for _, j := range a.GetJobs() {
+			if j.ID != job.ID {
+				continue
+			}
+			switch j.Status {
+			case runner.StatusDone:
+				if !strings.Contains(filepath.Base(j.OutputPath), "_clip_") {
+					t.Errorf("unexpected output name: %s", j.OutputPath)
+				}
+				info, err := probe.Probe(a.bin.FFprobe, j.OutputPath)
+				if err != nil {
+					t.Fatalf("probe output: %v", err)
+				}
+				if info.Duration <= 300 {
+					t.Errorf("clipped duration = %.1fs, want > 300s", info.Duration)
+				}
+				return
+			case runner.StatusFailed:
+				t.Fatalf("clip failed: %s", j.Err)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("clip timed out")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

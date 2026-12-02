@@ -17,6 +17,14 @@
   let updateProgress = $state<{ done: number; total: number }>({ done: 0, total: 0 })
   let updateDownloaded = $state(false)
 
+  let clipJob = $state<any>(null)
+  let clipStart = $state('00:00:00')
+  let clipEnd = $state('')
+  let clipSourceDuration = $state(0)
+  let clipErr = $state('')
+  let clipBusy = $state(false)
+  let clipWindowSec = $derived(clipWindow())
+
   let settings = $state<any>({
     bitrateKbps: 4000,
     crf: 0,
@@ -324,6 +332,77 @@
     const s = t % 60
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
   }
+
+  const MIN_CLIP_SEC = 5 * 60
+
+  function parseTC(s: string): number | null {
+    if (!s || !s.trim()) return null
+    const parts = s.trim().split(':')
+    if (parts.length > 3) return null
+    const nums = parts.map((p) => Number(p))
+    if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null
+    if (nums.length === 1) return nums[0]
+    if (nums.length === 2) return nums[0] * 60 + nums[1]
+    return nums[0] * 3600 + nums[1] * 60 + nums[2]
+  }
+
+  function clipWindow(): number | null {
+    const a = parseTC(clipStart)
+    const b = parseTC(clipEnd)
+    if (a == null || b == null) return null
+    return b - a
+  }
+
+  function hms(sec: number): string {
+    const t = Math.max(0, Math.round(sec))
+    const h = Math.floor(t / 3600)
+    const m = Math.floor((t % 3600) / 60)
+    const s = t % 60
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+
+  async function openClip(job: any) {
+    clipJob = job
+    clipStart = '00:00:00'
+    clipEnd = ''
+    clipSourceDuration = job.info?.duration || 0
+    clipErr = ''
+    clipBusy = false
+    if (clipSourceDuration) {
+      clipEnd = hms(clipSourceDuration)
+      return
+    }
+    try {
+      const info = await api.Probe(job.inputPath)
+      clipSourceDuration = info?.duration || 0
+      if (clipSourceDuration) clipEnd = hms(clipSourceDuration)
+    } catch {}
+  }
+
+  async function submitClip() {
+    if (!clipJob) return
+    clipErr = ''
+    const win = clipWindow()
+    if (win == null) {
+      clipErr = '请输入有效时间：hh:mm:ss、mm:ss 或秒数'
+      return
+    }
+    if (win <= MIN_CLIP_SEC) {
+      clipErr = '剪辑时长必须大于 5 分钟'
+      return
+    }
+    clipBusy = true
+    try {
+      await api.Clip(clipJob.inputPath, clipStart, clipEnd)
+      notify('已开始剪辑')
+      clipJob = null
+      await loadJobs()
+    } catch (e) {
+      clipErr = errText(e)
+    } finally {
+      clipBusy = false
+    }
+  }
 </script>
 
 <div class="app">
@@ -397,7 +476,7 @@
   <main>
     <section class="queue">
       {#if jobs.length === 0}
-        <div class="empty">添加视频后，可分别「检测帧 / 校验 / 转码」；三者互相独立，离线也能转码。</div>
+        <div class="empty">添加视频后，可分别「检测帧 / 校验 / 剪辑 / 转码」；彼此独立，离线也能转码。</div>
       {:else}
         <div class="table-head">
           <span class="c-name">文件</span>
@@ -408,7 +487,7 @@
         </div>
         {#each jobs as job (job.id)}
           <div class="row" class:selected={job.id === selectedId} onclick={() => (selectedId = job.id)}>
-            <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}</div>
+            <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}{#if job.kind === 'clip'}<span class="kind">剪辑</span>{/if}</div>
             <div class="c-info">{sourceLabel(job)}</div>
             <div class="c-status"><span class="tag {statusClass(job.status)}">{statusText(job.status)}</span></div>
             <div class="c-progress">
@@ -418,6 +497,7 @@
             <div class="c-actions" onclick={(e) => e.stopPropagation()}>
               <button class="mini" onclick={() => detect(job)} disabled={!env.ok}>检测帧</button>
               <button class="mini" onclick={() => validateOne(job)} disabled={!env.ok}>校验</button>
+              <button class="mini" onclick={() => openClip(job)} disabled={!env.ok}>剪辑</button>
               <button class="mini" onclick={() => openDetail(job)}>详情</button>
               {#if job.status === 'running'}
                 <button class="mini danger" onclick={() => cancelJob(job.id)}>取消</button>
@@ -565,6 +645,45 @@
               <pre>{selected.err}</pre>
             </section>
           {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if clipJob}
+    <div class="modal-back" onclick={() => (clipJob = null)}>
+      <div class="modal clip-modal" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2 title={clipJob.inputPath}>剪辑 · {baseName(clipJob.inputPath)}</h2>
+          <button class="btn" onclick={() => (clipJob = null)}>关闭</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">
+            按开始/结束时间重编码剪辑（H.264 单音轨），时长必须大于 5 分钟。支持 hh:mm:ss、mm:ss 或秒数。
+          </p>
+          <div class="clip-form">
+            <label class="field">
+              <span>开始时间</span>
+              <input type="text" bind:value={clipStart} placeholder="00:10:00" />
+            </label>
+            <label class="field">
+              <span>结束时间</span>
+              <input type="text" bind:value={clipEnd} placeholder="00:45:00" />
+            </label>
+          </div>
+          <p class="dim">
+            {#if clipSourceDuration}源时长 {hms(clipSourceDuration)} · {/if}
+            {#if clipWindowSec != null}
+              <span class:bad-text={clipWindowSec <= MIN_CLIP_SEC}>剪辑时长 {Math.floor(clipWindowSec / 60)} 分 {Math.round(clipWindowSec % 60)} 秒</span>
+            {:else}
+              等待输入
+            {/if}
+          </p>
+          {#if clipErr}<p class="bad-text">{clipErr}</p>{/if}
+          <div class="clip-actions">
+            <button class="btn primary" onclick={submitClip} disabled={clipBusy}>{clipBusy ? '提交中…' : '开始剪辑'}</button>
+            <button class="btn" onclick={() => (clipJob = null)}>取消</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1007,6 +1126,32 @@
     font-size: 12px;
     color: #fca5a5;
     white-space: pre-wrap;
+  }
+
+  .clip-modal {
+    width: min(520px, 100%);
+  }
+  .clip-form {
+    display: flex;
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .clip-form .field {
+    flex: 1;
+    margin-bottom: 8px;
+  }
+  .clip-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .kind {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.15);
   }
 
   .toast {

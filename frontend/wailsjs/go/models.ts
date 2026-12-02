@@ -274,8 +274,11 @@ export namespace runner {
 	
 	export class Job {
 	    id: string;
+	    kind?: string;
 	    inputPath: string;
 	    outputPath: string;
+	    clipStart?: number;
+	    clipEnd?: number;
 	    status: string;
 	    progress: number;
 	    speed: string;
@@ -290,8 +293,11 @@ export namespace runner {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
+	        this.kind = source["kind"];
 	        this.inputPath = source["inputPath"];
 	        this.outputPath = source["outputPath"];
+	        this.clipStart = source["clipStart"];
+	        this.clipEnd = source["clipEnd"];
 	        this.status = source["status"];
 	        this.progress = source["progress"];
 	        this.speed = source["speed"];

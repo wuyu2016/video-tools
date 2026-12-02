@@ -17,6 +17,8 @@ export function CancelJob(arg1:string):Promise<void>;
 
 export function CheckUpdate():Promise<update.CheckResult>;
 
+export function Clip(arg1:string,arg2:string,arg3:string):Promise<runner.Job>;
+
 export function DetectFrames(arg1:string):Promise<framedetect.FrameReport>;
 
 export function DownloadUpdate():Promise<void>;

@@ -17,6 +17,7 @@ internal/ffbin          解析 ffmpeg/ffprobe(env → embedff → 旁置 → 常
 internal/probe          ffprobe JSON 解析;选轨策略 SelectBestAudio;类型 MediaInfo/VideoStream/AudioStream
 internal/framedetect    帧数/fps/VFR/关键帧
 internal/encode         ffmpeg 参数构建、HDR tonemap、输出命名、硬件编码探测;Settings
+internal/clip           剪辑时间解析(hh:mm:ss/mm:ss/秒)与窗口校验(必须 > 5 分钟)
 internal/runner         批量队列、并发、取消、进度解析;Job
 internal/validate       校验:remote(拉取/缓存)+ engine(声明式规则)+ rules(类型/示例)
 internal/update         自更新:版本比较、manifest/GitHub 源、下载+sha256、替换 exe

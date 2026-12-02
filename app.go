@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"edu.shishuo.tech/video-tools/internal/clip"
 	"edu.shishuo.tech/video-tools/internal/encode"
 	"edu.shishuo.tech/video-tools/internal/ffbin"
 	"edu.shishuo.tech/video-tools/internal/framedetect"
@@ -278,6 +280,32 @@ func (a *App) CancelAll() {
 	if a.runner != nil {
 		a.runner.CancelAll()
 	}
+}
+
+// Clip validates the start/end window and starts an immediate re-encoded clip
+// job. The window must be strictly longer than 5 minutes.
+func (a *App) Clip(path, start, end string) (runner.Job, error) {
+	if err := a.ensure(); err != nil {
+		return runner.Job{}, err
+	}
+	st, err := clip.Parse(start)
+	if err != nil {
+		return runner.Job{}, fmt.Errorf("开始时间: %w", err)
+	}
+	en, err := clip.Parse(end)
+	if err != nil {
+		return runner.Job{}, fmt.Errorf("结束时间: %w", err)
+	}
+	info, err := a.Probe(path)
+	if err != nil {
+		return runner.Job{}, err
+	}
+	if err := clip.Validate(st, en, info.Duration); err != nil {
+		return runner.Job{}, err
+	}
+	job := a.runner.AddClip(path, st, en)
+	a.runner.StartOne(job.ID)
+	return job, nil
 }
 
 // ---- probe / frame detection ----

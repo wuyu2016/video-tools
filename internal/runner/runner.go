@@ -32,11 +32,20 @@ const (
 	StatusCanceled Status = "canceled"
 )
 
-// Job is a single transcode task.
+// Job kinds.
+const (
+	KindTranscode = "transcode"
+	KindClip      = "clip"
+)
+
+// Job is a single transcode or clip task.
 type Job struct {
 	ID         string           `json:"id"`
+	Kind       string           `json:"kind,omitempty"`
 	InputPath  string           `json:"inputPath"`
 	OutputPath string           `json:"outputPath"`
+	ClipStart  float64          `json:"clipStart,omitempty"`
+	ClipEnd    float64          `json:"clipEnd,omitempty"`
 	Status     Status           `json:"status"`
 	Progress   float64          `json:"progress"`
 	Speed      string           `json:"speed"`
@@ -88,12 +97,24 @@ func (r *Runner) Add(inputs []string) []Job {
 	for _, in := range inputs {
 		r.seq++
 		id := fmt.Sprintf("job-%d", r.seq)
-		j := &Job{ID: id, InputPath: in, Status: StatusQueued}
+		j := &Job{ID: id, Kind: KindTranscode, InputPath: in, Status: StatusQueued}
 		r.jobs[id] = j
 		r.order = append(r.order, id)
 		added = append(added, *j)
 	}
 	return added
+}
+
+// AddClip appends a queued clip job for the given window.
+func (r *Runner) AddClip(input string, start, end float64) Job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	id := fmt.Sprintf("job-%d", r.seq)
+	j := &Job{ID: id, Kind: KindClip, InputPath: input, ClipStart: start, ClipEnd: end, Status: StatusQueued}
+	r.jobs[id] = j
+	r.order = append(r.order, id)
+	return *j
 }
 
 // List returns a snapshot of all jobs in insertion order.
@@ -189,6 +210,24 @@ func (r *Runner) Cancel(id string) {
 	}
 }
 
+// StartOne runs a single queued job immediately (one-off actions such as clip).
+func (r *Runner) StartOne(id string) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	settings := r.settings
+	ok := j != nil && j.Status == StatusQueued
+	r.mu.Unlock()
+	if !ok {
+		return
+	}
+	go func() {
+		r.runJob(context.Background(), j, settings)
+		if r.emit != nil {
+			r.emit("batch:done", r.List())
+		}
+	}()
+}
+
 // CancelAll cancels running jobs and skips queued ones.
 func (r *Runner) CancelAll() {
 	r.mu.Lock()
@@ -200,7 +239,13 @@ func (r *Runner) CancelAll() {
 }
 
 func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settings) {
-	out := encode.OutputPath(job.InputPath, settings)
+	isClip := job.Kind == KindClip
+	var out string
+	if isClip {
+		out = encode.ClipOutputPath(job.InputPath, settings, job.ClipStart, job.ClipEnd)
+	} else {
+		out = encode.OutputPath(job.InputPath, settings)
+	}
 	r.update(job.ID, func(j *Job) {
 		j.OutputPath = out
 		j.Status = StatusRunning
@@ -217,7 +262,14 @@ func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settin
 	}
 	r.update(job.ID, func(j *Job) { j.Info = info })
 
-	args := encode.BuildArgs(info, settings, out)
+	progDur := info.Duration
+	var args []string
+	if isClip {
+		args = encode.BuildClipArgs(info, settings, out, job.ClipStart, job.ClipEnd)
+		progDur = job.ClipEnd - job.ClipStart
+	} else {
+		args = encode.BuildArgs(info, settings, out)
+	}
 
 	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
@@ -247,7 +299,7 @@ func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settin
 	}
 
 	done := make(chan struct{})
-	go r.readProgress(job.ID, stdout, info.Duration, done)
+	go r.readProgress(job.ID, stdout, progDur, done)
 
 	waitErr := cmd.Wait()
 	<-done

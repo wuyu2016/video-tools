@@ -110,3 +110,44 @@ func TestOutputPathTemplate(t *testing.T) {
 		t.Errorf("OutputPath = %q, want %q", got, want)
 	}
 }
+
+func TestBuildClipArgsSeekAndDuration(t *testing.T) {
+	info := &probe.MediaInfo{
+		Path:     "in.mp4",
+		Duration: 3600,
+		Video:    &probe.VideoStream{Index: 0, Codec: "h264", Width: 1280, Height: 720},
+		Audios:   []probe.AudioStream{{Index: 1, Codec: "aac", Channels: 2}},
+	}
+	args := BuildClipArgs(info, Settings{CRF: 23}, "out.mp4", 600, 2700)
+	if !containsSeq(args, "-ss", "600.000") {
+		t.Errorf("missing input seek: %v", args)
+	}
+	if !containsSeq(args, "-t", "2100.000") {
+		t.Errorf("missing output duration: %v", args)
+	}
+	ss, in := indexOf(args, "-ss"), indexOf(args, "-i")
+	if ss < 0 || in < 0 || ss > in {
+		t.Errorf("-ss must precede -i, args=%v", args)
+	}
+	if !containsSeq(args, "-map", "0:1") {
+		t.Error("clip must keep the same single-audio mapping")
+	}
+}
+
+func TestClipOutputPath(t *testing.T) {
+	dir := t.TempDir()
+	got := ClipOutputPath(filepath.Join(dir, "lesson.mov"), Settings{OutputDir: dir}, 600, 2700)
+	want := filepath.Join(dir, "lesson_clip_00-10-00_00-45-00.mp4")
+	if got != want {
+		t.Errorf("ClipOutputPath = %q, want %q", got, want)
+	}
+}
+
+func indexOf(args []string, s string) int {
+	for i, a := range args {
+		if a == s {
+			return i
+		}
+	}
+	return -1
+}

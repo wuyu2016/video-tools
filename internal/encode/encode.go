@@ -71,8 +71,23 @@ const tonemapChain = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,to
 
 // BuildArgs returns the ffmpeg argument list (excluding the program name).
 func BuildArgs(info *probe.MediaInfo, s Settings, out string) []string {
+	return buildArgs(info, s, out, 0, 0)
+}
+
+// BuildClipArgs is BuildArgs with a seek to startSec and a duration of
+// endSec-startSec. Seeking before -i keeps the cut frame-accurate while
+// re-encoding.
+func BuildClipArgs(info *probe.MediaInfo, s Settings, out string, startSec, endSec float64) []string {
+	return buildArgs(info, s, out, startSec, endSec-startSec)
+}
+
+func buildArgs(info *probe.MediaInfo, s Settings, out string, seek, dur float64) []string {
 	s = s.WithDefaults()
-	args := []string{"-y", "-hide_banner", "-i", info.Path}
+	args := []string{"-y", "-hide_banner"}
+	if seek > 0 {
+		args = append(args, "-ss", fmtSec(seek))
+	}
+	args = append(args, "-i", info.Path)
 
 	if info.Video != nil {
 		args = append(args, "-map", "0:v:0")
@@ -124,8 +139,15 @@ func BuildArgs(info *probe.MediaInfo, s Settings, out string) []string {
 		args = append(args, "-an")
 	}
 
+	if dur > 0 {
+		args = append(args, "-t", fmtSec(dur))
+	}
 	args = append(args, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out)
 	return args
+}
+
+func fmtSec(sec float64) string {
+	return strconv.FormatFloat(sec, 'f', 3, 64)
 }
 
 // OutputPath computes the destination path from the template and avoids
@@ -166,6 +188,32 @@ func DetectHWEncoders(ffmpeg string) []string {
 		}
 	}
 	return found
+}
+
+// ClipOutputPath names the clip output as {name}_clip_{hh-mm-ss}_{hh-mm-ss}.mp4
+// and avoids clobbering the source or an existing file.
+func ClipOutputPath(inputPath string, s Settings, startSec, endSec float64) string {
+	s = s.WithDefaults()
+	base := filepath.Base(inputPath)
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	outName := fmt.Sprintf("%s_clip_%s_%s.mp4", name, hms(startSec), hms(endSec))
+	dir := s.OutputDir
+	if dir == "" {
+		dir = filepath.Dir(inputPath)
+	}
+	target := filepath.Join(dir, outName)
+	if filepath.Clean(target) == filepath.Clean(inputPath) {
+		target = filepath.Join(dir, name+"_clip.mp4")
+	}
+	return uniquePath(target)
+}
+
+func hms(sec float64) string {
+	t := int(sec + 0.5)
+	if t < 0 {
+		t = 0
+	}
+	return fmt.Sprintf("%02d-%02d-%02d", t/3600, (t%3600)/60, t%60)
 }
 
 func uniquePath(p string) string {

@@ -22,6 +22,10 @@ export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
 
+export function Clip(arg1, arg2, arg3) {
+  return window['go']['main']['App']['Clip'](arg1, arg2, arg3);
+}
+
 export function DetectFrames(arg1) {
   return window['go']['main']['App']['DetectFrames'](arg1);
 }
