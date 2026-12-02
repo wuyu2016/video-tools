@@ -33,7 +33,7 @@ jobs:
             artifact: video-tools-linux-amd64
             wails_tags: webkit2_41
             embed: 1
-          - os: macos-14
+          - os: macos-15 # macOS 14 运行器已于 2026-11 退役;macos-15 标准版为 Apple Silicon(arm64)
             platform: darwin/arm64
             artifact: video-tools-darwin-arm64
             wails_tags: ""
@@ -50,14 +50,14 @@ jobs:
       VIDEO_TOOLS_UPDATE_URL: ${{ vars.VIDEO_TOOLS_UPDATE_URL }}
       VIDEO_TOOLS_UPDATE_REPO: ${{ vars.VIDEO_TOOLS_UPDATE_REPO || github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -117,7 +117,7 @@ jobs:
           go test ./...
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/
@@ -129,7 +129,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -149,7 +149,7 @@ jobs:
           ls -l release
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           generate_release_notes: true

@@ -125,7 +125,7 @@ DRY_RUN=1 bash scripts/build.sh    # 只打印计划,不编译
 
 > darwin/linux 的 Wails 构建依赖各自原生工具链,通常需在对应系统或 CI 矩阵上运行;在 Windows 上跨编 *nix 目标一般会失败,脚本会记录并跳过。
 
-**CI 构建矩阵**:[`.github/workflows/build.yml`](../.github/workflows/build.yml) 在 `windows-latest` / `ubuntu-24.04` / `macos-14` 上分别构建 `windows/amd64`、`linux/amd64`、`darwin/arm64`,产物上传为 artifact;打 `v*` 标签时自动创建 GitHub Release。矩阵中 `embed` 字段决定各平台是否内嵌(macOS 为 0,不内嵌、不安装 ffmpeg);仓库 **Variables** 可配置 `FFMPEG_URL_WINDOWS_AMD64` / `FFMPEG_URL_LINUX_AMD64` / `FFMPEG_URL_DARWIN_ARM64` 指定内嵌 ffmpeg(未配置则回退安装运行器自带 ffmpeg 用于内嵌)。Linux 用 WebKitGTK 4.1,工作流已通过 `WAILS_TAGS=webkit2_41` 传入。
+**CI 构建矩阵**:[`.github/workflows/build.yml`](../.github/workflows/build.yml) 在 `windows-latest` / `ubuntu-24.04` / `macos-15` 上分别构建 `windows/amd64`、`linux/amd64`、`darwin/arm64`,产物上传为 artifact;打 `v*` 标签时自动创建 GitHub Release。矩阵中 `embed` 字段决定各平台是否内嵌(macOS 为 0,不内嵌、不安装 ffmpeg);仓库 **Variables** 可配置 `FFMPEG_URL_WINDOWS_AMD64` / `FFMPEG_URL_LINUX_AMD64` / `FFMPEG_URL_DARWIN_ARM64` 指定内嵌 ffmpeg(未配置则回退安装运行器自带 ffmpeg 用于内嵌)。Linux 用 WebKitGTK 4.1,工作流已通过 `WAILS_TAGS=webkit2_41` 传入。
 
 **国内网络**:Go 用 `GOPROXY=https://goproxy.cn,direct`;npm 用 `npm_config_registry=https://registry.npmmirror.com`。
 
