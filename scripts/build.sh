@@ -230,10 +230,13 @@ for t in $TARGETS; do
     fi
   fi
 
+  out_name="video-tools-${os}-${arch}"
+  if [ "$os" = "windows" ]; then out_name="${out_name}.exe"; fi
+
   if [ "$DRY_RUN" = "1" ]; then
     tag_disp=""
     [ -n "$target_tags" ] && tag_disp="-tags \"$target_tags\" "
-    log "  [dry-run] wails build -clean -platform $os/$arch ${tag_disp}-ldflags \"$ldflags\" -o video-tools-$os-$arch"
+    log "  [dry-run] wails build -clean -platform $os/$arch ${tag_disp}-ldflags \"$ldflags\" -o $out_name"
     add_built "$t"; continue
   fi
 
@@ -244,24 +247,28 @@ for t in $TARGETS; do
     fi
   fi
 
-  if run_wails "$os" "$arch" "$target_tags" "video-tools-${os}-${arch}" "$ldflags"; then
-    app="$(ls -1 build/bin/video-tools-${os}-${arch}*.app 2>/dev/null | head -n1 || true)"
-    out="$(ls -1 build/bin/video-tools-${os}-${arch}* 2>/dev/null | head -n1 || true)"
-    if [ -n "$app" ] && command -v zip >/dev/null 2>&1; then
-      base="$(basename "$app")"
-      ( cd build/bin && zip -qr "$DIST/${base}.zip" "$base" )
-      log "  产出: dist/${base}.zip"
-      add_built "$t"
-    elif [ -n "$out" ] && [ -d "$out" ]; then
-      cp -R "$out" "$DIST/"
-      log "  产出: dist/$(basename "$out")(目录)"
-      add_built "$t"
-    elif [ -n "$out" ]; then
-      cp -f "$out" "$DIST/"
-      log "  产出: dist/$(basename "$out")"
-      add_built "$t"
+  if run_wails "$os" "$arch" "$target_tags" "$out_name" "$ldflags"; then
+    produced=0
+    if [ "$os" = "darwin" ]; then
+      # Wails 的 .app 名取自项目名,不以 -o 为准
+      app="$(ls -1d build/bin/*.app 2>/dev/null | head -n1 || true)"
+      if [ -n "$app" ] && command -v zip >/dev/null 2>&1; then
+        zipname="video-tools-${os}-${arch}.app.zip"
+        ( cd build/bin && zip -qr "$DIST/$zipname" "$(basename "$app")" )
+        log "  产出: dist/$zipname"
+        add_built "$t"; produced=1
+      fi
     else
-      warn "  构建成功但未找到产物"; add_failed "$t"
+      out="$(ls -1 "build/bin/$out_name" 2>/dev/null | head -n1 || true)"
+      if [ -n "$out" ]; then
+        cp -f "$out" "$DIST/"
+        log "  产出: dist/$(basename "$out")"
+        add_built "$t"; produced=1
+      fi
+    fi
+    if [ "$produced" = 0 ]; then
+      warn "  构建成功但未找到产物"
+      add_failed "$t"
     fi
   else
     warn "  构建失败(该平台可能需要在原生系统/CI 构建)"; add_failed "$t"
