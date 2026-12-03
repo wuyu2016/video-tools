@@ -8,31 +8,34 @@ import (
 	"edu.shishuo.tech/video-tools/internal/probe"
 )
 
-// SpecConfig mirrors the Java backend's VideoSpecProperties (Nacos custom.video.spec).
+// SpecConfig mirrors the Java backend's VideoSpecLimitVo (Nacos custom.video.spec).
+// JSON tags match the public /checkPublic/videoSpecLimits response.
 type SpecConfig struct {
-	MinDurationSec float64
-	MaxDurationSec float64
-	MinShortSide   int
-	MinLongSide    int
-	MaxShortSide   int
-	MaxLongSide    int
-	MinBitrateKbps float64
-	MinFPS         float64
-	MaxFPS         float64
+	MinDuration       float64 `json:"minDuration"`
+	MaxDuration       float64 `json:"maxDuration"`
+	MinShortSide      int     `json:"minShortSide"`
+	MinLongSide       int     `json:"minLongSide"`
+	MaxShortSide      int     `json:"maxShortSide"`
+	MaxLongSide       int     `json:"maxLongSide"`
+	MinBitrateKbps    float64 `json:"minBitrateKbps"`
+	MinFps            float64 `json:"minFps"`
+	MaxFps            float64 `json:"maxFps"`
+	LandscapeRequired bool    `json:"landscapeRequired"`
 }
 
 // DefaultSpecConfig matches the CommonConstant defaults used by checkVideoSpec.
 func DefaultSpecConfig() SpecConfig {
 	return SpecConfig{
-		MinDurationSec: 5 * 60,
-		MaxDurationSec: 60 * 60,
-		MinShortSide:   720,
-		MinLongSide:    1280,
-		MaxShortSide:   2160,
-		MaxLongSide:    3840,
-		MinBitrateKbps: 2000,
-		MinFPS:         23,
-		MaxFPS:         62,
+		MinDuration:       5 * 60,
+		MaxDuration:       60 * 60,
+		MinShortSide:      720,
+		MinLongSide:       1280,
+		MaxShortSide:      2160,
+		MaxLongSide:       3840,
+		MinBitrateKbps:    2000,
+		MinFps:            23,
+		MaxFps:            62,
+		LandscapeRequired: true,
 	}
 }
 
@@ -60,13 +63,13 @@ func specDuration(info *probe.MediaInfo, cfg SpecConfig) Result {
 		return specResult("spec_duration", false, "无法获取视频时长")
 	}
 	d := info.Duration
-	if d < cfg.MinDurationSec {
+	if d < cfg.MinDuration {
 		return specResult("spec_duration", false,
-			fmt.Sprintf("视频时长 %s，要求 ≥%s，时长过短无法分析", fmtClock(d), fmtClock(cfg.MinDurationSec)))
+			fmt.Sprintf("视频时长 %s，要求 ≥%s，时长过短无法分析", fmtClock(d), fmtClock(cfg.MinDuration)))
 	}
-	if cfg.MaxDurationSec > 0 && d > cfg.MaxDurationSec {
+	if cfg.MaxDuration > 0 && d > cfg.MaxDuration {
 		return specResult("spec_duration", false,
-			fmt.Sprintf("视频时长 %s，要求 ≤%s，请剪辑后重新上传", fmtClock(d), fmtClock(cfg.MaxDurationSec)))
+			fmt.Sprintf("视频时长 %s，要求 ≤%s，请剪辑后重新上传", fmtClock(d), fmtClock(cfg.MaxDuration)))
 	}
 	return specResult("spec_duration", true, "时长 "+fmtClock(d))
 }
@@ -80,18 +83,23 @@ func specResolution(info *probe.MediaInfo, cfg SpecConfig) Result {
 	if short > long {
 		short, long = long, short
 	}
-	ok := w > h &&
+	ok := (!cfg.LandscapeRequired || w > h) &&
 		short >= cfg.MinShortSide && long >= cfg.MinLongSide &&
 		(cfg.MaxShortSide == 0 || short <= cfg.MaxShortSide) &&
 		(cfg.MaxLongSide == 0 || long <= cfg.MaxLongSide)
 	msg := fmt.Sprintf("%dx%d（短边 %d、长边 %d）", w, h, short, long)
 	if !ok {
-		msg += "，要求横屏（宽 > 高）"
-		if cfg.MaxLongSide > 0 && cfg.MaxShortSide > 0 {
-			msg += fmt.Sprintf("，分辨率 %dx%d ~ %dx%d",
-				cfg.MinLongSide, cfg.MinShortSide, cfg.MaxLongSide, cfg.MaxShortSide)
+		if cfg.LandscapeRequired {
+			msg += "，要求横屏（宽 > 高）"
+			if cfg.MaxLongSide > 0 && cfg.MaxShortSide > 0 {
+				msg += fmt.Sprintf("，分辨率 %dx%d ~ %dx%d",
+					cfg.MinLongSide, cfg.MinShortSide, cfg.MaxLongSide, cfg.MaxShortSide)
+			} else {
+				msg += fmt.Sprintf("，分辨率 ≥%dx%d", cfg.MinLongSide, cfg.MinShortSide)
+			}
 		} else {
-			msg += fmt.Sprintf("，分辨率 ≥%dx%d", cfg.MinLongSide, cfg.MinShortSide)
+			msg += fmt.Sprintf("，要求短边 %d~%d、长边 %d~%d",
+				cfg.MinShortSide, cfg.MaxShortSide, cfg.MinLongSide, cfg.MaxLongSide)
 		}
 	}
 	return specResult("spec_resolution", ok, msg)
@@ -121,10 +129,10 @@ func specFPS(info *probe.MediaInfo, fr *framedetect.FrameReport, cfg SpecConfig)
 	if fps <= 0 {
 		return specResult("spec_fps", false, "无法确认帧率（未能获取帧数）")
 	}
-	ok := fps >= cfg.MinFPS && (cfg.MaxFPS == 0 || fps <= cfg.MaxFPS)
+	ok := fps >= cfg.MinFps && (cfg.MaxFps == 0 || fps <= cfg.MaxFps)
 	msg := fmt.Sprintf("帧率 %.2f FPS（帧数÷时长）", fps)
 	if !ok {
-		msg += fmt.Sprintf("，要求 %.0f~%.0f FPS", cfg.MinFPS, cfg.MaxFPS)
+		msg += fmt.Sprintf("，要求 %.0f~%.0f FPS", cfg.MinFps, cfg.MaxFps)
 	}
 	return specResult("spec_fps", ok, msg)
 }

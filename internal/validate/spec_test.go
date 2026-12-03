@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -61,6 +62,29 @@ func TestResolutionMessageUsesLandscapeRule(t *testing.T) {
 	}
 	if !strings.Contains(r.Message, "要求横屏（宽 > 高）") || !strings.Contains(r.Message, "1280x720 ~ 3840x2160") {
 		t.Errorf("message should state the landscape rule: %q", r.Message)
+	}
+}
+
+func TestSpecConfigMatchesPublicAPIFields(t *testing.T) {
+	payload := `{"minDuration":300,"maxDuration":3600,"minShortSide":720,"minLongSide":1280,` +
+		`"maxShortSide":2160,"maxLongSide":3840,"minBitrateKbps":2000,"minFps":23,"maxFps":62,` +
+		`"landscapeRequired":true}`
+	var cfg SpecConfig
+	if err := json.Unmarshal([]byte(payload), &cfg); err != nil {
+		t.Fatalf("unmarshal public limits: %v", err)
+	}
+	if cfg != DefaultSpecConfig() {
+		t.Errorf("public payload not mapped to defaults: %+v", cfg)
+	}
+}
+
+func TestLandscapeOptionalAcceptsPortrait(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	cfg.LandscapeRequired = false
+	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+	r := resultByID(CheckSpec(specInfo(1080, 1920, 1800, 3_000_000, 45000), fr, cfg), "spec_resolution")
+	if r == nil || r.Status != StatusPass {
+		t.Fatalf("portrait should pass when landscape is optional: %+v", r)
 	}
 }
 
