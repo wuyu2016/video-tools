@@ -80,13 +80,19 @@ func specResolution(info *probe.MediaInfo, cfg SpecConfig) Result {
 	if short > long {
 		short, long = long, short
 	}
-	ok := short >= cfg.MinShortSide && long >= cfg.MinLongSide &&
+	ok := w > h &&
+		short >= cfg.MinShortSide && long >= cfg.MinLongSide &&
 		(cfg.MaxShortSide == 0 || short <= cfg.MaxShortSide) &&
 		(cfg.MaxLongSide == 0 || long <= cfg.MaxLongSide)
 	msg := fmt.Sprintf("%dx%d（短边 %d、长边 %d）", w, h, short, long)
 	if !ok {
-		msg += fmt.Sprintf("，要求短边 %d~%d、长边 %d~%d（横竖屏均可）",
-			cfg.MinShortSide, cfg.MaxShortSide, cfg.MinLongSide, cfg.MaxLongSide)
+		msg += "，要求横屏（宽 > 高）"
+		if cfg.MaxLongSide > 0 && cfg.MaxShortSide > 0 {
+			msg += fmt.Sprintf("，分辨率 %dx%d ~ %dx%d",
+				cfg.MinLongSide, cfg.MinShortSide, cfg.MaxLongSide, cfg.MaxShortSide)
+		} else {
+			msg += fmt.Sprintf("，分辨率 ≥%dx%d", cfg.MinLongSide, cfg.MinShortSide)
+		}
 	}
 	return specResult("spec_resolution", ok, msg)
 }

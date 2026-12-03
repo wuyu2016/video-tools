@@ -36,12 +36,31 @@ func TestCheckSpecPass(t *testing.T) {
 	}
 }
 
-func TestCheckSpecPortraitPass(t *testing.T) {
+func TestCheckSpecPortraitFails(t *testing.T) {
 	cfg := DefaultSpecConfig()
 	info := specInfo(1080, 1920, 1800, 3_000_000, 45000)
 	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
-	if r := resultByID(CheckSpec(info, fr, cfg), "spec_resolution"); r == nil || r.Status != StatusPass {
-		t.Fatalf("portrait 1080x1920 should pass: %+v", r)
+	r := resultByID(CheckSpec(info, fr, cfg), "spec_resolution")
+	if r == nil || r.Status != StatusFail {
+		t.Fatalf("portrait 1080x1920 should fail the landscape rule: %+v", r)
+	}
+	if !strings.Contains(r.Message, "横屏") {
+		t.Errorf("message should ask for landscape: %q", r.Message)
+	}
+}
+
+func TestResolutionMessageUsesLandscapeRule(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+	r := resultByID(CheckSpec(specInfo(960, 544, 1800, 5_000_000, 45000), fr, cfg), "spec_resolution")
+	if r == nil || r.Status != StatusFail {
+		t.Fatalf("960x544 should fail: %+v", r)
+	}
+	if strings.Contains(r.Message, "横竖屏") {
+		t.Errorf("message must not mention 横竖屏: %q", r.Message)
+	}
+	if !strings.Contains(r.Message, "要求横屏（宽 > 高）") || !strings.Contains(r.Message, "1280x720 ~ 3840x2160") {
+		t.Errorf("message should state the landscape rule: %q", r.Message)
 	}
 }
 
@@ -58,7 +77,7 @@ func TestCheckSpecFailures(t *testing.T) {
 	}{
 		{"too short", specInfo(1280, 720, 100, 5_000_000, 2500), &framedetect.FrameReport{NbFrames: 2500, Duration: 100, ComputedFPS: 25}, []string{"spec_duration"}, []string{"时长过短"}},
 		{"too long", specInfo(1280, 720, 4000, 5_000_000, 100000), &framedetect.FrameReport{NbFrames: 100000, Duration: 4000, ComputedFPS: 25}, []string{"spec_duration"}, []string{"≤", "剪辑"}},
-		{"low resolution", specInfo(640, 360, 1800, 5_000_000, 45000), fr25, []string{"spec_resolution"}, []string{"短边", "长边"}},
+		{"low resolution", specInfo(640, 360, 1800, 5_000_000, 45000), fr25, []string{"spec_resolution"}, []string{"1280x720 ~ 3840x2160"}},
 		{"low bitrate", specInfo(1280, 720, 1800, 1_000_000, 45000), fr25, []string{"spec_bitrate"}, []string{"≥2000"}},
 		{"low fps", specInfo(1280, 720, 2000, 5_000_000, 32000), &framedetect.FrameReport{NbFrames: 32000, Duration: 2000, ComputedFPS: 16}, []string{"spec_fps"}, []string{"16.00"}},
 		{"unknown fps", specInfo(1280, 720, 1800, 5_000_000, 0), &framedetect.FrameReport{}, []string{"spec_fps"}, []string{"无法确认"}},
