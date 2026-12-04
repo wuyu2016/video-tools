@@ -254,6 +254,44 @@ func TestDetectFramesMetadataThenScanKeyframes(t *testing.T) {
 	}
 }
 
+func TestAnalyzeAudioLoudness(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "loud.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "2",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	rep, err := a.AnalyzeAudio(src)
+	if err != nil {
+		t.Fatalf("analyze audio: %v", err)
+	}
+	if rep.MaxDB > 0 || rep.MeanDB > 0 {
+		t.Errorf("volume should be <= 0 dB: %+v", rep)
+	}
+	if rep.MeanDB > rep.MaxDB {
+		t.Errorf("mean should not exceed max: %+v", rep)
+	}
+}
+
 func TestAddPathsExpandsFolder(t *testing.T) {
 	a := NewApp()
 	a.runner = runner.New(ffbin.Binaries{}, nil)

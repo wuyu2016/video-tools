@@ -12,6 +12,9 @@
   let scanBusy = $state<Record<string, boolean>>({})
   let kfScanned = $state<Record<string, boolean>>({})
   let frameErr = $state<Record<string, string>>({})
+  let audioStats = $state<Record<string, any>>({})
+  let audioBusy = $state<Record<string, boolean>>({})
+  let audioErr = $state<Record<string, string>>({})
   let infos = $state<Record<string, any>>({})
   let frameProgress = $state<Record<string, { pct: number; stage: string }>>({})
   let reports = $state<Record<string, any>>({})
@@ -48,6 +51,7 @@
   let selPath = $derived(selected ? selected.inputPath : '')
   let selInfo = $derived(selPath ? (infos[selPath] ?? selected?.info ?? null) : null)
   let selFrames = $derived(selPath ? frames[selPath] : null)
+  let selAudio = $derived(selPath ? audioStats[selPath] : null)
   let selReport = $derived(selPath ? reports[selPath] : null)
   let doneCount = $derived(jobs.filter((j) => j.status === 'done').length)
   let failCount = $derived(jobs.filter((j) => j.status === 'failed').length)
@@ -249,6 +253,21 @@
       notify('扫描关键帧失败: ' + frameErr[p])
     } finally {
       scanBusy[p] = false
+    }
+  }
+
+  async function analyzeAudio(job: any) {
+    const p = job.inputPath
+    if (!p || audioBusy[p]) return
+    audioBusy[p] = true
+    delete audioErr[p]
+    try {
+      audioStats[p] = await api.AnalyzeAudio(p)
+    } catch (e) {
+      audioErr[p] = errText(e)
+      notify('音量分析失败: ' + audioErr[p])
+    } finally {
+      audioBusy[p] = false
     }
   }
 
@@ -692,6 +711,27 @@
                 {/each}
               </div>
               <p class="hint">转码将只保留一条最正常的音轨，其余全部丢弃。</p>
+              {#if selInfo.audios?.length}
+                <div class="kf-head">
+                  <span class="dim">音量（第一条音轨）</span>
+                  {#if selected}
+                    <button class="mini" onclick={() => analyzeAudio(selected)} disabled={audioBusy[selPath]}>
+                      {audioBusy[selPath] ? '分析中…' : selAudio ? '重新分析' : '分析音量'}
+                    </button>
+                  {/if}
+                </div>
+                {#if audioBusy[selPath]}
+                  <p class="dim">正在解码音轨，长视频可能需要一会儿…</p>
+                {:else if selAudio}
+                  <div class="kv">
+                    <span>平均音量</span><b>{selAudio.meanDb.toFixed(1)} dB</b>
+                    <span>最大音量</span><b>{selAudio.maxDb.toFixed(1)} dB</b>
+                  </div>
+                  <p class="hint">课堂录音建议平均音量 -24 ~ -12 dB；最大音量接近 0 dB 说明可能爆音。</p>
+                {:else if audioErr[selPath]}
+                  <p class="bad-text">音量分析失败：{audioErr[selPath]}</p>
+                {/if}
+              {/if}
             {:else if frameBusy[selPath]}
               <p class="dim">正在探测媒体信息…</p>
             {:else if frameErr[selPath]}

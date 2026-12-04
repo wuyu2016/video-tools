@@ -22,6 +22,7 @@ import (
 	"edu.shishuo.tech/video-tools/internal/encode"
 	"edu.shishuo.tech/video-tools/internal/ffbin"
 	"edu.shishuo.tech/video-tools/internal/framedetect"
+	"edu.shishuo.tech/video-tools/internal/loudness"
 	"edu.shishuo.tech/video-tools/internal/probe"
 	"edu.shishuo.tech/video-tools/internal/proc"
 	"edu.shishuo.tech/video-tools/internal/runner"
@@ -426,6 +427,15 @@ func (a *App) ScanKeyframes(path string) (*framedetect.FrameReport, error) {
 	a.mu.Unlock()
 	a.emitFrameProgress(path, 100, "完成")
 	return rep, nil
+}
+
+// AnalyzeAudio measures the first audio track's mean/max volume. It decodes the
+// whole track, so long videos can take a while.
+func (a *App) AnalyzeAudio(path string) (*loudness.Report, error) {
+	if a.binErr != nil {
+		return nil, a.binErr
+	}
+	return loudness.Detect(a.bin.FFmpeg, path)
 }
 
 func (a *App) emitFrameProgress(path string, pct float64, stage string) {

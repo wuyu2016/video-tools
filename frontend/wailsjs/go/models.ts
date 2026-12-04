@@ -70,6 +70,25 @@ export namespace framedetect {
 
 }
 
+export namespace loudness {
+	
+	export class Report {
+	    meanDb: number;
+	    maxDb: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.meanDb = source["meanDb"];
+	        this.maxDb = source["maxDb"];
+	    }
+	}
+
+}
+
 export namespace main {
 	
 	export class EnvView {
