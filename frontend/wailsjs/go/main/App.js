@@ -34,6 +34,10 @@ export function Clip(arg1, arg2, arg3) {
   return window['go']['main']['App']['Clip'](arg1, arg2, arg3);
 }
 
+export function ConvertAudio(arg1, arg2) {
+  return window['go']['main']['App']['ConvertAudio'](arg1, arg2);
+}
+
 export function DetectFrames(arg1) {
   return window['go']['main']['App']['DetectFrames'](arg1);
 }
@@ -100,6 +104,10 @@ export function ScanKeyframes(arg1) {
 
 export function Start(arg1) {
   return window['go']['main']['App']['Start'](arg1);
+}
+
+export function TranscodeJob(arg1, arg2) {
+  return window['go']['main']['App']['TranscodeJob'](arg1, arg2);
 }
 
 export function Validate(arg1) {

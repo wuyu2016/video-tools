@@ -26,15 +26,18 @@ const (
 
 // Settings are the user-configurable transcode options.
 type Settings struct {
-	BitrateKbps  int     `json:"bitrateKbps"`
-	CRF          int     `json:"crf"`
-	Preset       string  `json:"preset"`
-	MaxHeight    int     `json:"maxHeight"`
-	HDRMode      HDRMode `json:"hdrMode"`
-	Encoder      string  `json:"encoder"`
-	OutputDir    string  `json:"outputDir"`
-	NameTemplate string  `json:"nameTemplate"`
-	Concurrency  int     `json:"concurrency"`
+	BitrateKbps      int     `json:"bitrateKbps"`
+	CRF              int     `json:"crf"`
+	Preset           string  `json:"preset"`
+	MaxHeight        int     `json:"maxHeight"`
+	HDRMode          HDRMode `json:"hdrMode"`
+	Encoder          string  `json:"encoder"`
+	AudioMode        string  `json:"audioMode"`        // ""/"auto": copy when safe; "aac": force AAC re-encode
+	AudioBitrateKbps int     `json:"audioBitrateKbps"` // used whenever audio is re-encoded
+	SampleRate       int     `json:"sampleRate"`       // 0 keeps source; >0 forces re-encode and resamples
+	OutputDir        string  `json:"outputDir"`
+	NameTemplate     string  `json:"nameTemplate"`
+	Concurrency      int     `json:"concurrency"`
 }
 
 // WithDefaults fills unset fields with sensible values.
@@ -59,6 +62,9 @@ func (s Settings) WithDefaults() Settings {
 	}
 	if s.Concurrency <= 0 {
 		s.Concurrency = 1
+	}
+	if s.AudioBitrateKbps <= 0 {
+		s.AudioBitrateKbps = 160
 	}
 	if s.MaxHeight < 0 {
 		s.MaxHeight = 0
@@ -130,10 +136,15 @@ func buildArgs(info *probe.MediaInfo, s Settings, out string, seek, dur float64)
 	}
 
 	if hasAudio {
-		if a, ok := probe.FindAudioByIndex(info.Audios, audioIdx); ok && probe.IsCopySafeAudio(a) {
+		a, ok := probe.FindAudioByIndex(info.Audios, audioIdx)
+		copyAudio := s.AudioMode != "aac" && s.SampleRate == 0 && ok && probe.IsCopySafeAudio(a)
+		if copyAudio {
 			args = append(args, "-c:a", "copy")
 		} else {
-			args = append(args, "-c:a", "aac", "-ac", "2", "-b:a", "192k")
+			args = append(args, "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-b:a", strconv.Itoa(s.AudioBitrateKbps)+"k")
+			if s.SampleRate > 0 {
+				args = append(args, "-ar", strconv.Itoa(s.SampleRate))
+			}
 		}
 	} else {
 		args = append(args, "-an")
@@ -204,6 +215,49 @@ func ClipOutputPath(inputPath string, s Settings, startSec, endSec float64) stri
 	target := filepath.Join(dir, outName)
 	if filepath.Clean(target) == filepath.Clean(inputPath) {
 		target = filepath.Join(dir, name+"_clip.mp4")
+	}
+	return uniquePath(target)
+}
+
+// BuildAACArgs remuxes the video stream untouched and re-encodes the first
+// audio track to AAC, honoring Settings.AudioBitrateKbps and SampleRate.
+func BuildAACArgs(info *probe.MediaInfo, s Settings, out string) []string {
+	s = s.WithDefaults()
+	args := []string{"-n", "-hide_banner", "-i", info.Path}
+	hasVideo := info.Video != nil
+	hasAudio := len(info.Audios) > 0
+	if hasVideo {
+		args = append(args, "-map", "0:v:0")
+	}
+	if hasAudio {
+		args = append(args, "-map", "0:a:0")
+	}
+	args = append(args, "-sn", "-dn")
+	if hasVideo {
+		args = append(args, "-c:v", "copy")
+	}
+	if hasAudio {
+		args = append(args, "-c:a", "aac", "-profile:a", "aac_low", "-b:a", strconv.Itoa(s.AudioBitrateKbps)+"k", "-ac", "2")
+		if s.SampleRate > 0 {
+			args = append(args, "-ar", strconv.Itoa(s.SampleRate))
+		}
+	}
+	args = append(args, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out)
+	return args
+}
+
+// AACOutputPath names the audio-normalized copy as {name}_aac.mp4.
+func AACOutputPath(inputPath string, s Settings) string {
+	s = s.WithDefaults()
+	base := filepath.Base(inputPath)
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	dir := s.OutputDir
+	if dir == "" {
+		dir = filepath.Dir(inputPath)
+	}
+	target := filepath.Join(dir, name+"_aac.mp4")
+	if filepath.Clean(target) == filepath.Clean(inputPath) {
+		target = filepath.Join(dir, name+"_aac_copy.mp4")
 	}
 	return uniquePath(target)
 }

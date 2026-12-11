@@ -39,14 +39,19 @@ func DefaultSpecConfig() SpecConfig {
 	}
 }
 
-// CheckSpec runs the built-in duration/resolution/bitrate/fps checks. They are
-// always available offline and mirror the Java backend's checkVideoSpec.
+// MinAudioSampleRate is the required audio sample rate floor (Hz).
+const MinAudioSampleRate = 16000
+
+// CheckSpec runs the built-in duration/resolution/bitrate/fps/sample-rate
+// checks. They are always available offline and mirror the Java backend's
+// checkVideoSpec.
 func CheckSpec(info *probe.MediaInfo, fr *framedetect.FrameReport, cfg SpecConfig) []Result {
 	return []Result{
 		specDuration(info, cfg),
 		specResolution(info, cfg),
 		specBitrate(info, cfg),
 		specFPS(info, fr, cfg),
+		specAudioSampleRate(info),
 	}
 }
 
@@ -135,6 +140,31 @@ func specFPS(info *probe.MediaInfo, fr *framedetect.FrameReport, cfg SpecConfig)
 		msg += fmt.Sprintf("，要求 %.0f~%.0f FPS", cfg.MinFps, cfg.MaxFps)
 	}
 	return specResult("spec_fps", ok, msg)
+}
+
+func specAudioSampleRate(info *probe.MediaInfo) Result {
+	const id = "spec_audio_sample_rate"
+	if info == nil || len(info.Audios) == 0 {
+		return specResult(id, true, "无音频流")
+	}
+	idx, _ := probe.SelectBestAudio(info.Audios)
+	a, ok := probe.FindAudioByIndex(info.Audios, idx)
+	if !ok || a.SampleRate <= 0 {
+		return specResult(id, false, "无法获取音频采样率")
+	}
+	msg := "采样率 " + fmtRateHz(a.SampleRate)
+	if a.SampleRate < MinAudioSampleRate {
+		msg += fmt.Sprintf("，要求 ≥%s", fmtRateHz(MinAudioSampleRate))
+		return specResult(id, false, msg)
+	}
+	return specResult(id, true, msg)
+}
+
+func fmtRateHz(hz int) string {
+	if hz%1000 == 0 {
+		return fmt.Sprintf("%d kHz", hz/1000)
+	}
+	return fmt.Sprintf("%.1f kHz", float64(hz)/1000)
 }
 
 func fmtClock(sec float64) string {

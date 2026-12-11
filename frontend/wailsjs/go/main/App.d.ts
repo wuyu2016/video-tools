@@ -3,8 +3,8 @@
 import {runner} from '../models';
 import {loudness} from '../models';
 import {update} from '../models';
-import {main} from '../models';
 import {encode} from '../models';
+import {main} from '../models';
 import {probe} from '../models';
 import {framedetect} from '../models';
 
@@ -23,6 +23,8 @@ export function CancelJob(arg1:string):Promise<void>;
 export function CheckUpdate():Promise<update.CheckResult>;
 
 export function Clip(arg1:string,arg2:string,arg3:string):Promise<runner.Job>;
+
+export function ConvertAudio(arg1:string,arg2:encode.Settings):Promise<runner.Job>;
 
 export function DetectFrames(arg1:string):Promise<main.FrameDetectView>;
 
@@ -57,5 +59,7 @@ export function SaveSettings(arg1:encode.Settings):Promise<encode.Settings>;
 export function ScanKeyframes(arg1:string):Promise<framedetect.FrameReport>;
 
 export function Start(arg1:encode.Settings):Promise<void>;
+
+export function TranscodeJob(arg1:string,arg2:encode.Settings):Promise<void>;
 
 export function Validate(arg1:Array<string>):Promise<Array<main.ValidateView>>;

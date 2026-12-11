@@ -143,6 +143,71 @@ func TestClipOutputPath(t *testing.T) {
 	}
 }
 
+func TestBuildAACArgsCopiesVideo(t *testing.T) {
+	info := &probe.MediaInfo{
+		Path:     "in.mp4",
+		Duration: 600,
+		Video:    &probe.VideoStream{Index: 0, Codec: "h264", Width: 1920, Height: 1080},
+		Audios:   []probe.AudioStream{{Index: 1, Codec: "pcm_s16le", Channels: 2}},
+	}
+	args := BuildAACArgs(info, Settings{}, "out.mp4")
+	if !containsSeq(args, "-map", "0:v:0") || !containsSeq(args, "-map", "0:a:0") {
+		t.Errorf("must map first video and audio: %v", args)
+	}
+	if !containsSeq(args, "-c:v", "copy") {
+		t.Errorf("video must be copied: %v", args)
+	}
+	if !containsSeq(args, "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "160k") {
+		t.Errorf("audio must be AAC-LC 160k: %v", args)
+	}
+	if !containsSeq(args, "-n") {
+		t.Errorf("reference command uses -n: %v", args)
+	}
+}
+
+func TestAACOutputPath(t *testing.T) {
+	dir := t.TempDir()
+	got := AACOutputPath(filepath.Join(dir, "lesson.mov"), Settings{OutputDir: dir})
+	want := filepath.Join(dir, "lesson_aac.mp4")
+	if got != want {
+		t.Errorf("AACOutputPath = %q, want %q", got, want)
+	}
+}
+
+func TestBuildArgsForceAAC(t *testing.T) {
+	info := &probe.MediaInfo{
+		Path:   "in.mp4",
+		Video:  &probe.VideoStream{Index: 0, Codec: "h264", Width: 1280, Height: 720},
+		Audios: []probe.AudioStream{{Index: 1, Codec: "aac", Channels: 2}},
+	}
+	args := BuildArgs(info, Settings{AudioMode: "aac"}, "out.mp4")
+	if containsSeq(args, "-c:a", "copy") {
+		t.Errorf("forced mode must not copy audio: %v", args)
+	}
+	if !containsSeq(args, "-c:a", "aac", "-profile:a", "aac_low", "-ac", "2", "-b:a", "160k") {
+		t.Errorf("expected AAC-LC 160k: %v", args)
+	}
+}
+
+func TestSampleRateForcesReencode(t *testing.T) {
+	info := &probe.MediaInfo{
+		Path:   "in.mp4",
+		Video:  &probe.VideoStream{Index: 0, Codec: "h264", Width: 1280, Height: 720},
+		Audios: []probe.AudioStream{{Index: 1, Codec: "aac", Channels: 2, SampleRate: 44100}},
+	}
+	args := BuildArgs(info, Settings{SampleRate: 16000}, "out.mp4")
+	if containsSeq(args, "-c:a", "copy") {
+		t.Errorf("sample-rate change must re-encode audio: %v", args)
+	}
+	if !containsSeq(args, "-ar", "16000") {
+		t.Errorf("expected -ar 16000: %v", args)
+	}
+	aac := BuildAACArgs(info, Settings{SampleRate: 16000}, "out.mp4")
+	if !containsSeq(aac, "-ar", "16000") {
+		t.Errorf("standalone AAC should honor sample rate: %v", aac)
+	}
+}
+
 func indexOf(args []string, s string) int {
 	for i, a := range args {
 		if a == s {

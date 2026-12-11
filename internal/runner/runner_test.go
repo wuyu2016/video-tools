@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"edu.shishuo.tech/video-tools/internal/ffbin"
 )
 
 func TestParseSpeed(t *testing.T) {
@@ -46,6 +48,13 @@ func TestLimitedBufferKeepsTail(t *testing.T) {
 	_, _ = b.Write([]byte("world"))
 	if got := b.String(); got != "world" {
 		t.Errorf("limitedBuffer = %q, want world", got)
+	}
+}
+
+func TestStartQueuedRejectsUnknownJob(t *testing.T) {
+	r := New(ffbin.Binaries{}, nil)
+	if err := r.StartQueued("missing"); err == nil {
+		t.Error("expected error for unknown job")
 	}
 }
 

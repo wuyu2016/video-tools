@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -37,6 +38,7 @@ const (
 const (
 	KindTranscode = "transcode"
 	KindClip      = "clip"
+	KindAAC       = "aac"
 )
 
 // Job is a single transcode or clip task.
@@ -116,6 +118,34 @@ func (r *Runner) AddClip(input string, start, end float64) Job {
 	r.jobs[id] = j
 	r.order = append(r.order, id)
 	return *j
+}
+
+// AddAAC appends a queued audio-normalize job (video copy, audio to AAC).
+func (r *Runner) AddAAC(input string) Job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	id := fmt.Sprintf("job-%d", r.seq)
+	j := &Job{ID: id, Kind: KindAAC, InputPath: input, Status: StatusQueued}
+	r.jobs[id] = j
+	r.order = append(r.order, id)
+	return *j
+}
+
+// SetInfo stores probed media info and pushes a snapshot to the UI.
+func (r *Runner) SetInfo(id string, info *probe.MediaInfo) {
+	r.mu.Lock()
+	j := r.jobs[id]
+	if j == nil {
+		r.mu.Unlock()
+		return
+	}
+	j.Info = info
+	snap := *j
+	r.mu.Unlock()
+	if r.emit != nil {
+		r.emit("job:update", snap)
+	}
 }
 
 // List returns a snapshot of all jobs in insertion order.
@@ -211,6 +241,25 @@ func (r *Runner) Cancel(id string) {
 	}
 }
 
+// StartQueued runs a single queued transcode job immediately.
+func (r *Runner) StartQueued(id string) error {
+	r.mu.Lock()
+	j := r.jobs[id]
+	settings := r.settings
+	ok := j != nil && j.Status == StatusQueued
+	r.mu.Unlock()
+	if !ok {
+		return errors.New("任务不在排队状态")
+	}
+	go func() {
+		r.runJob(context.Background(), j, settings)
+		if r.emit != nil {
+			r.emit("batch:done", r.List())
+		}
+	}()
+	return nil
+}
+
 // StartOne runs a single queued job immediately (one-off actions such as clip).
 func (r *Runner) StartOne(id string) {
 	r.mu.Lock()
@@ -241,10 +290,14 @@ func (r *Runner) CancelAll() {
 
 func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settings) {
 	isClip := job.Kind == KindClip
+	isAAC := job.Kind == KindAAC
 	var out string
-	if isClip {
+	switch {
+	case isClip:
 		out = encode.ClipOutputPath(job.InputPath, settings, job.ClipStart, job.ClipEnd)
-	} else {
+	case isAAC:
+		out = encode.AACOutputPath(job.InputPath, settings)
+	default:
 		out = encode.OutputPath(job.InputPath, settings)
 	}
 	r.update(job.ID, func(j *Job) {
@@ -265,10 +318,13 @@ func (r *Runner) runJob(parent context.Context, job *Job, settings encode.Settin
 
 	progDur := info.Duration
 	var args []string
-	if isClip {
+	switch {
+	case isClip:
 		args = encode.BuildClipArgs(info, settings, out, job.ClipStart, job.ClipEnd)
 		progDur = job.ClipEnd - job.ClipStart
-	} else {
+	case isAAC:
+		args = encode.BuildAACArgs(info, settings, out)
+	default:
 		args = encode.BuildArgs(info, settings, out)
 	}
 

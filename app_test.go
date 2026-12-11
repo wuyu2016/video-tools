@@ -292,6 +292,117 @@ func TestAnalyzeAudioLoudness(t *testing.T) {
 	}
 }
 
+func TestConvertAudioProducesAAC(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+	a.runner.SetSettings(encode.Settings{CRF: 35, Preset: "ultrafast", Concurrency: 1}.WithDefaults())
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "audio-src.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "2",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	job, err := a.ConvertAudio(src, encode.Settings{CRF: 35, Preset: "ultrafast", Concurrency: 1})
+	if err != nil {
+		t.Fatalf("convert audio: %v", err)
+	}
+	if job.Kind != runner.KindAAC {
+		t.Errorf("kind = %q, want aac", job.Kind)
+	}
+
+	deadline := time.Now().Add(time.Minute)
+	for {
+		for _, j := range a.GetJobs() {
+			if j.ID != job.ID {
+				continue
+			}
+			switch j.Status {
+			case runner.StatusDone:
+				info, err := probe.Probe(a.bin.FFprobe, j.OutputPath)
+				if err != nil {
+					t.Fatalf("probe output: %v", err)
+				}
+				if info.Video == nil || info.Video.Codec != "h264" {
+					t.Errorf("video should be copied as h264: %+v", info.Video)
+				}
+				if len(info.Audios) == 0 || info.Audios[0].Codec != "aac" {
+					t.Errorf("audio should be aac: %+v", info.Audios)
+				}
+				return
+			case runner.StatusFailed:
+				t.Fatalf("job failed: %s", j.Err)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("convert audio timed out")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestAddPathsProbesInfo(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	a := NewApp()
+	a.startup(context.Background())
+	if !a.GetEnv().OK {
+		t.Skip("ffmpeg not resolved")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "probe.mp4")
+	args := []string{
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "2",
+		src,
+	}
+	if out, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("generate sample: %v\n%s", err, out)
+	}
+
+	if _, err := a.AddPaths([]string{src}); err != nil {
+		t.Fatalf("add paths: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, j := range a.GetJobs() {
+			if j.InputPath == src && j.Info != nil {
+				if j.Info.Video == nil || len(j.Info.Audios) == 0 {
+					t.Fatalf("incomplete info: %+v", j.Info)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("media info was not probed after add")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestAddPathsExpandsFolder(t *testing.T) {
 	a := NewApp()
 	a.runner = runner.New(ffbin.Binaries{}, nil)

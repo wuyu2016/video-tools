@@ -18,6 +18,7 @@
   let infos = $state<Record<string, any>>({})
   let frameProgress = $state<Record<string, { pct: number; stage: string }>>({})
   let reports = $state<Record<string, any>>({})
+  let validating = $state<Record<string, boolean>>({})
   let toast = $state('')
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let appVersion = $state('')
@@ -41,10 +42,22 @@
     maxHeight: 0,
     hdrMode: 'tonemap',
     encoder: '',
+    audioMode: 'auto',
+    audioBitrateKbps: 160,
+    sampleRate: 0,
     outputDir: '',
     nameTemplate: '{name}_h264.mp4',
     concurrency: 1,
   })
+
+  let tcOpen = $state(false)
+  let tcJob = $state<any>(null)
+  let tcBusy = $state(false)
+  let tcErr = $state('')
+  let aacOpen = $state(false)
+  let aacJob = $state<any>(null)
+  let aacBusy = $state(false)
+  let aacErr = $state('')
 
   let busy = $derived(jobs.some((j) => j.status === 'running'))
   let selected = $derived(jobs.find((j) => j.id === selectedId) ?? null)
@@ -182,16 +195,37 @@
     settings.crf = Number(settings.crf) || 0
     settings.maxHeight = Number(settings.maxHeight) || 0
     settings.concurrency = Number(settings.concurrency) || 1
+    settings.audioMode = settings.audioMode || 'auto'
+    settings.audioBitrateKbps = Number(settings.audioBitrateKbps) || 160
+    settings.sampleRate = Number(settings.sampleRate) || 0
   }
 
-  async function start() {
+  function openTranscode(job: any | null) {
     normalize()
+    tcJob = job
+    tcErr = ''
+    tcOpen = true
+  }
+
+  async function submitTranscode() {
+    normalize()
+    tcBusy = true
+    tcErr = ''
     try {
-      settings = await api.SaveSettings(settings)
-      await api.Start(settings)
-      notify('已开始转码')
+      if (tcJob) {
+        await api.TranscodeJob(tcJob.id, settings)
+        notify('已开始转码')
+      } else {
+        settings = await api.SaveSettings(settings)
+        await api.Start(settings)
+        notify('已开始批量转码')
+      }
+      tcOpen = false
+      await loadJobs()
     } catch (e) {
-      notify('启动失败: ' + errText(e))
+      tcErr = errText(e)
+    } finally {
+      tcBusy = false
     }
   }
 
@@ -256,6 +290,30 @@
     }
   }
 
+  function openAAC(job: any) {
+    normalize()
+    aacJob = job
+    aacErr = ''
+    aacOpen = true
+  }
+
+  async function submitAAC() {
+    if (!aacJob) return
+    normalize()
+    aacBusy = true
+    aacErr = ''
+    try {
+      await api.ConvertAudio(aacJob.inputPath, settings)
+      notify('已开始音频转 AAC（视频流直接复制）')
+      aacOpen = false
+      await loadJobs()
+    } catch (e) {
+      aacErr = errText(e)
+    } finally {
+      aacBusy = false
+    }
+  }
+
   async function analyzeAudio(job: any) {
     const p = job.inputPath
     if (!p || audioBusy[p]) return
@@ -273,22 +331,16 @@
 
   async function validateOne(job: any) {
     selectedId = job.id
+    const p = job.inputPath
+    if (!p || validating[p]) return
+    validating[p] = true
     try {
-      const res = await api.Validate([job.inputPath])
+      const res = await api.Validate([p])
       applyValidate(res)
     } catch (e) {
       notify('校验失败: ' + errText(e))
-    }
-  }
-
-  async function validateAll() {
-    if (jobs.length === 0) return
-    try {
-      const res = await api.Validate(jobs.map((j) => j.inputPath))
-      applyValidate(res)
-      notify('校验完成')
-    } catch (e) {
-      notify('校验失败: ' + errText(e))
+    } finally {
+      validating[p] = false
     }
   }
 
@@ -413,6 +465,7 @@
     spec_resolution: '分辨率',
     spec_bitrate: '码率',
     spec_fps: '帧率',
+    spec_audio_sample_rate: '采样率',
   }
 
   const RULE_LABELS: Record<string, string> = {
@@ -441,6 +494,15 @@
     const m = Math.floor((t % 3600) / 60)
     const s = t % 60
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
+  }
+
+  function fmtKhz(hz?: number): string {
+    if (!hz) return '—'
+    return (hz % 1000 === 0 ? String(hz / 1000) : (hz / 1000).toFixed(1)) + ' kHz'
+  }
+
+  function fmtKbps(bps?: number): string {
+    return bps ? Math.round(bps / 1000) + ' kb/s' : '—'
   }
 
   const MIN_CLIP_SEC = 5 * 60
@@ -521,7 +583,7 @@
       <span class="logo">▶</span>
       <div>
         <h1>{env.title || '师说转码校验工具'}</h1>
-        <p class="sub">师说附属 · H.264 单音轨转码 / 检测帧 / 联网校验</p>
+        <p class="sub">师说附属 · 详情校验 / 转码 / 转 AAC / 剪辑</p>
       </div>
     </div>
   </header>
@@ -555,7 +617,6 @@
     <div class="left">
       <button class="btn primary" onclick={addFiles} disabled={!env.ok}>+ 添加文件</button>
       <button class="btn" onclick={addFolder} disabled={!env.ok}>+ 添加文件夹</button>
-      <button class="btn" onclick={validateAll} disabled={!env.ok || jobs.length === 0}>校验全部</button>
       {#if jobs.length > 0}
         <span class="summary">共 {jobs.length} · 完成 {doneCount} · 失败 {failCount}</span>
       {/if}
@@ -563,14 +624,14 @@
     </div>
     <div class="right">
       <button class="btn" onclick={cancelAll} disabled={!busy}>取消全部</button>
-      <button class="btn primary" onclick={start} disabled={!env.ok || jobs.length === 0}>开始转码</button>
+      <button class="btn primary" onclick={() => openTranscode(null)} disabled={!env.ok || jobs.length === 0}>批量转码</button>
     </div>
   </div>
 
   <main>
     <section class="queue">
       {#if jobs.length === 0}
-        <div class="empty">添加或拖拽视频/文件夹后，可分别「校验 / 剪辑 / 详情 / 转码」；彼此独立，离线也能转码与规格校验。</div>
+        <div class="empty">添加或拖拽视频/文件夹后，行内可「详情 / 转码 / 转 AAC / 剪辑」；详情里可执行规格校验。</div>
       {:else}
         <div class="table-head">
           <span class="c-name">文件</span>
@@ -581,7 +642,7 @@
         </div>
         {#each jobs as job (job.id)}
           <div class="row" class:selected={job.id === selectedId} onclick={() => openDetail(job)}>
-            <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}{#if job.kind === 'clip'}<span class="kind">剪辑</span>{/if}</div>
+            <div class="c-name" title={job.inputPath}>{baseName(job.inputPath)}{#if job.kind === 'clip'}<span class="kind">剪辑</span>{:else if job.kind === 'aac'}<span class="kind">AAC</span>{/if}</div>
             <div class="c-info">{sourceLabel(job)}</div>
             <div class="c-status"><span class="tag {statusClass(job.status)}">{statusText(job.status)}</span></div>
             <div class="c-progress">
@@ -589,9 +650,10 @@
               <span class="pct">{(job.progress || 0).toFixed(0)}% {job.speed || ''} {job.eta ? '· 剩 ' + job.eta : ''}</span>
             </div>
             <div class="c-actions" onclick={(e) => e.stopPropagation()}>
-              <button class="mini" onclick={() => validateOne(job)} disabled={!env.ok}>校验</button>
-              <button class="mini" onclick={() => openClip(job)} disabled={!env.ok}>剪辑</button>
               <button class="mini" onclick={() => openDetail(job)}>详情</button>
+              <button class="mini" onclick={() => openTranscode(job)} disabled={!env.ok}>转码</button>
+              <button class="mini" onclick={() => openAAC(job)} disabled={!env.ok}>转 AAC</button>
+              <button class="mini" onclick={() => openClip(job)} disabled={!env.ok}>剪辑</button>
               {#if job.status === 'running'}
                 <button class="mini danger" onclick={() => cancelJob(job.id)}>取消</button>
               {:else}
@@ -603,70 +665,6 @@
       {/if}
     </section>
 
-    <aside class="settings">
-      <h2>转码设置</h2>
-
-      <label class="field">
-        <span>目标码率 (kbps)</span>
-        <input type="number" min="0" step="100" bind:value={settings.bitrateKbps} />
-      </label>
-      <label class="field">
-        <span>CRF 质量 (0 = 用码率)</span>
-        <input type="number" min="0" max="51" step="1" bind:value={settings.crf} />
-      </label>
-      <label class="field">
-        <span>编码速度 (preset)</span>
-        <select bind:value={settings.preset}>
-          <option value="ultrafast">ultrafast — 最快，体积最大</option>
-          <option value="veryfast">veryfast — 很快，体积较大</option>
-          <option value="fast">fast — 较快</option>
-          <option value="medium">medium — 均衡（默认）</option>
-          <option value="slow">slow — 较慢，体积更小</option>
-          <option value="slower">slower — 很慢，体积最小</option>
-        </select>
-        <span class="hint">越慢压缩率越高、体积越小，耗时也越长；日常选 medium 即可。</span>
-      </label>
-      <label class="field">
-        <span>最大高度 (0 = 原始)</span>
-        <input type="number" min="0" step="2" bind:value={settings.maxHeight} />
-      </label>
-      <label class="field">
-        <span>HDR 处理</span>
-        <select bind:value={settings.hdrMode}>
-          <option value="tonemap">转 SDR (tonemap，兼容最好)</option>
-          <option value="keep">保留 10-bit HDR</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>编码器</span>
-        <select bind:value={settings.encoder}>
-          <option value="">自动 (libx264)</option>
-          {#each env.hwEncoders ?? [] as hw}
-            <option value={hw}>{hw} (硬件)</option>
-          {/each}
-        </select>
-      </label>
-      <label class="field">
-        <span>输出目录</span>
-        <div class="row-inline">
-          <input type="text" readonly value={settings.outputDir} placeholder="默认与源文件同目录" />
-          <button class="btn" onclick={pickOutput}>选择</button>
-        </div>
-      </label>
-      <label class="field">
-        <span>命名模板</span>
-        <input type="text" bind:value={settings.nameTemplate} placeholder="{name}_h264.mp4" />
-      </label>
-      <div class="field">
-        <span>并发转码数</span>
-        <div class="seg">
-          {#each [1, 2, 3, 4] as n}
-            <button type="button" class="seg-btn" class:active={settings.concurrency === n} onclick={() => (settings.concurrency = n)}>{n}</button>
-          {/each}
-        </div>
-        <span class="hint">同时转码的文件数。调高能更快跑完一批，但更占 CPU/内存和磁盘读写；软件编码建议 2，硬件编码或 4K 素材建议 1–2，机械硬盘建议 1。</span>
-      </div>
-    </aside>
   </main>
 
   <footer class="statusbar">
@@ -701,16 +699,21 @@
             <h3>媒体信息</h3>
             {#if selInfo}
               <div class="kv">
+                <span>文件</span><b>{fmtSize(selInfo.size) || '—'}{selInfo.format ? ' · ' + selInfo.format.toUpperCase() : ''}{selInfo.bitRate ? ' · 总码率 ' + fmtKbps(selInfo.bitRate) : ''}</b>
                 <span>时长</span><b>{fmtDuration(selInfo.duration)}</b>
                 {#if selInfo.video}
-                  <span>视频</span><b>{selInfo.video.codec.toUpperCase()} {selInfo.video.width}x{selInfo.video.height} · {selInfo.video.bitDepth}bit{selInfo.video.isHdr ? ' · HDR' : ''}{selInfo.video.isDolbyVision ? ' · DV' : ''}</b>
+                  <span>视频</span><b>{selInfo.video.codec.toUpperCase()}{selInfo.video.profile ? ' ' + selInfo.video.profile : ''} · {selInfo.video.width}x{selInfo.video.height} · {selInfo.video.bitDepth}bit · {selInfo.video.pixFmt}{selInfo.video.isHdr ? ' · HDR' : ''}{selInfo.video.isDolbyVision ? ' · DV' : ''}</b>
+                  <span>帧率</span><b>{selInfo.video.fps ? selInfo.video.fps.toFixed(2) + ' fps' : '—'} · {selInfo.video.isVfr ? '可变（VFR）' : '恒定（CFR）'}{selInfo.video.rotation ? ' · 旋转 ' + selInfo.video.rotation + '°' : ''}</b>
+                  {#if selInfo.video.colorPrimaries || selInfo.video.colorTransfer}
+                    <span>色彩</span><b>{selInfo.video.colorPrimaries || '—'} / {selInfo.video.colorTransfer || '—'}</b>
+                  {/if}
                 {/if}
-                <span>音轨</span><b>{selInfo.audios?.length ?? 0} 条</b>
+                <span>原始音轨</span><b>{selInfo.audios?.length ?? 0} 条</b>
                 {#each selInfo.audios ?? [] as a}
-                  <span class="dim">↳</span><b class="dim">#{a.index} {a.codec} {a.channels}ch {a.channelLayout}{a.default ? ' (默认)' : ''}</b>
+                  <span class="dim">↳ 源音轨</span><b>#{a.index} {a.codec.toUpperCase()}{a.profile ? ' (' + a.profile + ')' : ''} · {a.channels}ch {a.channelLayout} · {fmtKhz(a.sampleRate)} · {fmtKbps(a.bitRate)}{a.default ? ' · 默认' : ''}{a.language ? ' · ' + a.language : ''}{a.title ? ' · ' + a.title : ''}</b>
                 {/each}
               </div>
-              <p class="hint">转码将只保留一条最正常的音轨，其余全部丢弃。</p>
+              <p class="hint">转码将只保留一条最正常的音轨，其余全部丢弃；AAC 立体声可直通，其他编码会重编码为 AAC-LC 160k。</p>
               {#if selInfo.audios?.length}
                 <div class="kf-head">
                   <span class="dim">音量（第一条音轨）</span>
@@ -796,7 +799,20 @@
           </section>
 
           <section>
-            <h3>校验</h3>
+            <div class="sec-head">
+              <h3>校验</h3>
+              {#if selected}
+                <button class="mini" onclick={() => validateOne(selected)} disabled={!env.ok || validating[selPath]}>
+                  {validating[selPath] ? '校验中…' : selReport ? '重新校验' : '执行校验'}
+                </button>
+              {/if}
+            </div>
+            {#if validating[selPath]}
+              <div class="fp">
+                <div class="bar indeterminate"><span></span></div>
+                <span class="pct">正在校验：本地规格{#if rules.available} + 远程规则{/if}…</span>
+              </div>
+            {/if}
             {#if selReport?.error}
               <p class="bad-text">{selReport.error}</p>
             {:else if selReport}
@@ -832,7 +848,7 @@
                 <p class="hint">远程规则 {remote.length} 项全部通过</p>
               {/if}
             {:else}
-              <p class="dim">点行内「校验」获取；无网络时执行本地规格校验。</p>
+              <p class="dim">点击「执行校验」运行本地规格校验；有远程规则时一并执行。</p>
             {/if}
           </section>
 
@@ -888,6 +904,173 @@
           <div class="clip-actions">
             <button class="btn primary" onclick={submitClip} disabled={clipBusy}>{clipBusy ? '提交中…' : '开始剪辑'}</button>
             <button class="btn" onclick={() => (clipJob = null)}>取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if tcOpen}
+    <div class="modal-back" onclick={() => (tcOpen = false)}>
+      <div class="modal tc-modal" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2 title={tcJob?.inputPath}>{tcJob ? '转码 · ' + baseName(tcJob.inputPath) : '批量转码'}</h2>
+          <button class="btn" onclick={() => (tcOpen = false)}>关闭</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">
+            {tcJob ? '处理当前文件，参数作为下次默认值保存。' : '按并发数处理队列中所有「排队」文件，参数作为下次默认值保存。'}
+          </p>
+          <div class="form-group">
+            <span class="form-cap">视频</span>
+            <div class="form-grid">
+              <label class="field">
+                <span>目标码率 (kbps)</span>
+                <input type="number" min="0" step="100" bind:value={settings.bitrateKbps} />
+              </label>
+              <label class="field">
+                <span>CRF 质量 (0 = 用码率)</span>
+                <input type="number" min="0" max="51" step="1" bind:value={settings.crf} />
+              </label>
+              <label class="field">
+                <span>编码速度 (preset)</span>
+                <select bind:value={settings.preset}>
+                  <option value="ultrafast">ultrafast — 最快，体积最大</option>
+                  <option value="veryfast">veryfast — 很快，体积较大</option>
+                  <option value="fast">fast — 较快</option>
+                  <option value="medium">medium — 均衡（默认）</option>
+                  <option value="slow">slow — 较慢，体积更小</option>
+                  <option value="slower">slower — 很慢，体积最小</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>最大高度 (0 = 原始)</span>
+                <input type="number" min="0" step="2" bind:value={settings.maxHeight} />
+              </label>
+              <label class="field">
+                <span>HDR 处理</span>
+                <select bind:value={settings.hdrMode}>
+                  <option value="tonemap">转 SDR (tonemap，兼容最好)</option>
+                  <option value="keep">保留 10-bit HDR</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>编码器</span>
+                <select bind:value={settings.encoder}>
+                  <option value="">自动 (libx264)</option>
+                  {#each env.hwEncoders ?? [] as hw}
+                    <option value={hw}>{hw} (硬件)</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="form-group">
+            <span class="form-cap">音频</span>
+            <div class="form-grid">
+              <label class="field">
+                <span>音频编码</span>
+                <select bind:value={settings.audioMode}>
+                  <option value="auto">自动 — 可直通时复制</option>
+                  <option value="aac">重编码为 AAC</option>
+                </select>
+              </label>
+              {#if settings.audioMode === 'aac'}
+                <label class="field">
+                  <span>音频码率</span>
+                  <select bind:value={settings.audioBitrateKbps}>
+                    <option value={128}>128 kb/s</option>
+                    <option value={160}>160 kb/s</option>
+                    <option value={192}>192 kb/s</option>
+                  </select>
+                </label>
+              {/if}
+              <label class="field">
+                <span>音频采样率</span>
+                <select bind:value={settings.sampleRate}>
+                  <option value={0}>保持原样</option>
+                  <option value={16000}>16 kHz — 语音 / ASR</option>
+                  <option value={44100}>44.1 kHz</option>
+                  <option value={48000}>48 kHz</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="form-group">
+            <span class="form-cap">输出</span>
+            <div class="form-grid">
+              <label class="field">
+                <span>输出目录</span>
+                <div class="row-inline">
+                  <input type="text" readonly value={settings.outputDir} placeholder="默认与源文件同目录" />
+                  <button class="btn" onclick={pickOutput}>选择</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>命名模板</span>
+                <input type="text" bind:value={settings.nameTemplate} placeholder="{name}_h264.mp4" />
+              </label>
+              {#if !tcJob}
+                <div class="field">
+                  <span>并发转码数</span>
+                  <div class="seg">
+                    {#each [1, 2, 3, 4] as n}
+                      <button type="button" class="seg-btn" class:active={settings.concurrency === n} onclick={() => (settings.concurrency = n)}>{n}</button>
+                    {/each}
+                  </div>
+                  <span class="hint">同时转码的文件数；软件编码建议 2，硬件编码或 4K 素材建议 1–2。</span>
+                </div>
+              {/if}
+            </div>
+          </div>
+          {#if tcErr}<p class="bad-text">{tcErr}</p>{/if}
+          <div class="clip-actions">
+            <button class="btn primary" onclick={submitTranscode} disabled={tcBusy}>
+              {tcBusy ? '提交中…' : tcJob ? '开始转码' : '开始批量转码'}
+            </button>
+            <button class="btn" onclick={() => (tcOpen = false)}>取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if aacOpen}
+    <div class="modal-back" onclick={() => (aacOpen = false)}>
+      <div class="modal aac-modal" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h2 title={aacJob?.inputPath}>转 AAC · {baseName(aacJob?.inputPath || '')}</h2>
+          <button class="btn" onclick={() => (aacOpen = false)}>关闭</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">只重编码第一条音轨为 AAC，视频流直接复制；可重采样，输出为独立文件 {baseName(aacJob?.inputPath || '') ? baseName(aacJob.inputPath).replace(/\.[^.]+$/, '') + '_aac.mp4' : ''}。</p>
+          <div class="form-group">
+            <span class="form-cap">音频</span>
+            <div class="clip-form">
+              <label class="field">
+                <span>音频码率</span>
+                <select bind:value={settings.audioBitrateKbps}>
+                  <option value={128}>128 kb/s</option>
+                  <option value={160}>160 kb/s</option>
+                  <option value={192}>192 kb/s</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>采样率</span>
+                <select bind:value={settings.sampleRate}>
+                  <option value={0}>保持原样</option>
+                  <option value={16000}>16 kHz — 语音 / ASR</option>
+                  <option value={44100}>44.1 kHz</option>
+                  <option value={48000}>48 kHz</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <p class="dim">16 kHz 为降采样，仅适合人声；升采样不会增加音质信息。</p>
+          {#if aacErr}<p class="bad-text">{aacErr}</p>{/if}
+          <div class="clip-actions">
+            <button class="btn primary" onclick={submitAAC} disabled={aacBusy}>{aacBusy ? '提交中…' : '开始转换'}</button>
+            <button class="btn" onclick={() => (aacOpen = false)}>取消</button>
           </div>
         </div>
       </div>
@@ -1055,9 +1238,8 @@
 
   main {
     flex: 1;
-    display: grid;
-    grid-template-columns: 1fr 320px;
-    gap: 14px;
+    display: flex;
+    flex-direction: column;
     padding: 0 18px 18px;
     min-height: 0;
   }
@@ -1067,8 +1249,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: auto;
-    min-height: 0;
-  }
+    min-height: 0;  }
   .empty {
     display: grid;
     place-items: center;
@@ -1134,6 +1315,18 @@
     background: linear-gradient(90deg, var(--accent), #22c55e);
     transition: width 0.3s;
   }
+  .bar.indeterminate span {
+    width: 35%;
+    animation: bar-slide 1.1s ease-in-out infinite;
+  }
+  @keyframes bar-slide {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(320%);
+    }
+  }
   .pct {
     font-size: 11px;
     color: var(--text-dim);
@@ -1197,18 +1390,6 @@
     background: rgba(245, 158, 11, 0.15);
   }
 
-  .settings {
-    background: var(--bg-panel);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px;
-    overflow: auto;
-    min-height: 0;
-  }
-  .settings h2 {
-    margin: 0 0 12px;
-    font-size: 14px;
-  }
   .field {
     display: flex;
     flex-direction: column;
@@ -1285,6 +1466,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(3px);
     display: grid;
     place-items: center;
     z-index: 20;
@@ -1299,6 +1481,7 @@
     border: 1px solid var(--border);
     border-radius: 14px;
     overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
   }
   .modal-head {
     display: flex;
@@ -1319,7 +1502,14 @@
     overflow: auto;
   }
   .modal-body section {
-    margin-bottom: 20px;
+    margin-bottom: 18px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-body section:last-child {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
   }
   .modal-body h3 {
     margin: 0 0 8px;
@@ -1470,6 +1660,34 @@
   .clip-modal {
     width: min(520px, 100%);
   }
+  .tc-modal {
+    width: min(760px, 100%);
+  }
+  .aac-modal {
+    width: min(560px, 100%);
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 18px;
+    margin-top: 4px;
+  }
+  .form-grid .field {
+    margin-bottom: 10px;
+  }
+  .form-group {
+    margin-bottom: 14px;
+  }
+  .form-cap {
+    display: block;
+    margin-bottom: 8px;
+    padding-left: 8px;
+    border-left: 3px solid var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.2;
+  }
   .clip-form {
     display: flex;
     gap: 12px;
@@ -1482,7 +1700,9 @@
   .clip-actions {
     display: flex;
     gap: 8px;
-    margin-top: 12px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
   }
   .kind {
     margin-left: 6px;

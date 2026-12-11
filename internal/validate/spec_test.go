@@ -88,6 +88,27 @@ func TestLandscapeOptionalAcceptsPortrait(t *testing.T) {
 	}
 }
 
+func TestAudioSampleRateCheck(t *testing.T) {
+	cfg := DefaultSpecConfig()
+	fr := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}
+
+	ok := specInfo(1920, 1080, 1800, 4_000_000, 45000)
+	ok.Audios = []probe.AudioStream{{Index: 1, Codec: "aac", Channels: 2, SampleRate: 44100}}
+	if r := resultByID(CheckSpec(ok, fr, cfg), "spec_audio_sample_rate"); r == nil || r.Status != StatusPass {
+		t.Fatalf("44.1 kHz should pass: %+v", r)
+	}
+
+	low := specInfo(1920, 1080, 1800, 4_000_000, 45000)
+	low.Audios = []probe.AudioStream{{Index: 1, Codec: "aac", Channels: 2, SampleRate: 8000}}
+	r := resultByID(CheckSpec(low, fr, cfg), "spec_audio_sample_rate")
+	if r == nil || r.Status != StatusFail {
+		t.Fatalf("8 kHz should fail: %+v", r)
+	}
+	if !strings.Contains(r.Message, "16 kHz") {
+		t.Errorf("message should require 16 kHz: %q", r.Message)
+	}
+}
+
 func TestCheckSpecFailures(t *testing.T) {
 	cfg := DefaultSpecConfig()
 	fr25 := &framedetect.FrameReport{NbFrames: 45000, Duration: 1800, ComputedFPS: 25}

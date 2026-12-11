@@ -265,7 +265,9 @@ func (a *App) AddFiles(paths []string) ([]runner.Job, error) {
 	if err := a.ensure(); err != nil {
 		return nil, err
 	}
-	return a.runner.Add(paths), nil
+	jobs := a.runner.Add(paths)
+	a.probeAdded(jobs)
+	return jobs, nil
 }
 
 // AddPaths accepts dropped files and folders, expands folders recursively and
@@ -298,7 +300,26 @@ func (a *App) AddPaths(paths []string) ([]runner.Job, error) {
 	if len(files) == 0 {
 		return []runner.Job{}, nil
 	}
-	return a.runner.Add(files), nil
+	jobs := a.runner.Add(files)
+	a.probeAdded(jobs)
+	return jobs, nil
+}
+
+// probeAdded fills media info in the background so the list shows codec and
+// audio details as soon as files are added.
+func (a *App) probeAdded(jobs []runner.Job) {
+	for _, j := range jobs {
+		go func(id, path string) {
+			info, err := probe.Probe(a.bin.FFprobe, path)
+			if err != nil {
+				return
+			}
+			a.mu.Lock()
+			a.infos[path] = info
+			a.mu.Unlock()
+			a.runner.SetInfo(id, info)
+		}(j.ID, j.InputPath)
+	}
 }
 
 // RemoveJob removes a non-running job.
@@ -356,6 +377,59 @@ func (a *App) Clip(path, start, end string) (runner.Job, error) {
 		return runner.Job{}, err
 	}
 	job := a.runner.AddClip(path, st, en)
+	a.runner.StartOne(job.ID)
+	return job, nil
+}
+
+// TranscodeJob starts one queued transcode job with the given settings. If the
+// job already finished, a fresh transcode is queued for the same input.
+func (a *App) TranscodeJob(id string, s encode.Settings) error {
+	if err := a.ensure(); err != nil {
+		return err
+	}
+	a.settings = s.WithDefaults()
+	saveSettings(a.settings)
+	a.runner.SetSettings(a.settings)
+	if err := a.runner.StartQueued(id); err == nil {
+		return nil
+	}
+	var path string
+	var status runner.Status
+	var found bool
+	for _, j := range a.runner.List() {
+		if j.ID == id {
+			path, status, found = j.InputPath, j.Status, true
+			break
+		}
+	}
+	if !found {
+		return errors.New("任务不存在")
+	}
+	if status == runner.StatusRunning {
+		return errors.New("该任务正在转码")
+	}
+	jobs := a.runner.Add([]string{path})
+	if len(jobs) > 0 {
+		a.runner.StartOne(jobs[0].ID)
+	}
+	return nil
+}
+
+// ConvertAudio remuxes the video untouched and re-encodes the first audio
+// track to AAC-LC 160k, honoring the sample-rate setting.
+func (a *App) ConvertAudio(path string, s encode.Settings) (runner.Job, error) {
+	if err := a.ensure(); err != nil {
+		return runner.Job{}, err
+	}
+	info, err := a.Probe(path)
+	if err != nil {
+		return runner.Job{}, err
+	}
+	if len(info.Audios) == 0 {
+		return runner.Job{}, errors.New("该视频没有音频流")
+	}
+	a.runner.SetSettings(s.WithDefaults())
+	job := a.runner.AddAAC(path)
 	a.runner.StartOne(job.ID)
 	return job, nil
 }
@@ -489,7 +563,7 @@ func (a *App) Validate(paths []string) ([]ValidateView, error) {
 			out = append(out, ValidateView{Path: p, Error: perr.Error()})
 			continue
 		}
-		frame, _ := framedetect.Detect(a.bin.FFprobe, info)
+		frame := framedetect.Describe(info)
 		results := validate.CheckSpec(info, frame, validate.DefaultSpecConfig())
 		version := 0
 		if ruleset != nil {
@@ -502,7 +576,7 @@ func (a *App) Validate(paths []string) ([]ValidateView, error) {
 		a.mu.Lock()
 		a.reports[p] = rep
 		a.infos[p] = info
-		if frame != nil {
+		if _, ok := a.frames[p]; !ok {
 			a.frames[p] = frame
 		}
 		a.mu.Unlock()

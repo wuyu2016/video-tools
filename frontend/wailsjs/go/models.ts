@@ -7,6 +7,9 @@ export namespace encode {
 	    maxHeight: number;
 	    hdrMode: string;
 	    encoder: string;
+	    audioMode: string;
+	    audioBitrateKbps: number;
+	    sampleRate: number;
 	    outputDir: string;
 	    nameTemplate: string;
 	    concurrency: number;
@@ -23,6 +26,9 @@ export namespace encode {
 	        this.maxHeight = source["maxHeight"];
 	        this.hdrMode = source["hdrMode"];
 	        this.encoder = source["encoder"];
+	        this.audioMode = source["audioMode"];
+	        this.audioBitrateKbps = source["audioBitrateKbps"];
+	        this.sampleRate = source["sampleRate"];
 	        this.outputDir = source["outputDir"];
 	        this.nameTemplate = source["nameTemplate"];
 	        this.concurrency = source["concurrency"];
